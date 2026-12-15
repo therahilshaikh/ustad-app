@@ -13,3 +13,13 @@
 Test (from this folder): `node test.js --local` (isolated in-memory PGlite), or `DATABASE_URL=... node test.js` (all rolled back).
 Fixtures for real signed-in accounts: `node fixtures.js map.json` (dry run); see the contract doc.
 Apply from CLI: `node apply.js reset.sql` then `node apply.js schema.sql`.
+
+Fresh reset from CLI (preferred, atomic): `DATABASE_URL=... node reset-db.js --destroy-all-app-data`.
+- Refuses without `DATABASE_URL` or the flag; never prints the connection string.
+- Before dropping, refuses if `cascade` would reach any object that is not an app object (e.g. a view in another schema on `profiles`). Never drops a schema; `neon_auth`, `auth` and extensions are untouched.
+- Runs `reset.sql` + `schema.sql` in one transaction, checks `admin_grants`, `my_workspaces()`, `ensure_profile`, `is_admin`, `current_uid` exist and `profiles.role` / `set_my_role` do not, else rolls back everything.
+- Only after commit sends `notify pgrst, 'reload schema'` (PostgREST-style schema cache reload; a no-op if nothing listens). If the Data API still serves old columns, reload it from the Neon console.
+- Local test: `node reset-test.js` (PGlite only).
+Read-only check of a live database: `DATABASE_URL=... node check-workspace-schema.cjs` (function definitions + auth mode flags, no rows).
+
+Old APKs: builds that read `profiles.role` or call `set_my_role` get `42703` / missing-function errors after v3. That is intended: there is no compatibility `role` column or view, and identity is never weakened to keep them working. Install the current app.

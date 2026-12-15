@@ -1,6 +1,7 @@
 import { getToken, getUserId } from './auth';
 import { t } from './i18n';
 import { SAFE_RPCS, type Workspaces } from './workspaceCore';
+import { classifyError, errorTag, type ErrorKind } from './apiErrorCore';
 
 const BASE = (process.env.EXPO_PUBLIC_NEON_DATA_API_URL ?? '').replace(/\/$/, '');
 
@@ -142,9 +143,17 @@ export interface JobsSummary {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  /** `code`/`serverMessage` are the structured PostgREST fields, kept for classifyError. */
+  constructor(public status: number, message: string, public code?: string, public serverMessage?: string) {
     super(message);
   }
+}
+
+/** i18n key and on-screen tag for a failure; non-API errors are treated as unknown. */
+export function describeError(e: unknown): { kind: ErrorKind; key: string; tag: string } {
+  if (!(e instanceof ApiError)) return { kind: 'unknown', key: 'err_unknown', tag: 'app' };
+  const kind = classifyError(e);
+  return { kind, key: `err_${kind}`, tag: errorTag(e) };
 }
 
 // Neon scales the compute to zero when idle; the first request after that can fail with a
@@ -184,11 +193,15 @@ async function req<T>(path: string, init: RequestInit = {}, retry = !init.method
     const text = await res.text();
     if (!res.ok) {
       let msg = text;
+      let code: string | undefined;
+      let serverMessage: string | undefined;
       try {
         const j = JSON.parse(text);
         msg = [j.code, j.message].filter(Boolean).join(' ') || text;
+        if (typeof j.code === 'string') code = j.code;
+        if (typeof j.message === 'string') serverMessage = j.message.slice(0, 200);
       } catch {}
-      throw new ApiError(res.status, msg.slice(0, 200));
+      throw new ApiError(res.status, msg.slice(0, 200), code, serverMessage);
     }
     return (text ? JSON.parse(text) : null) as T;
   }
@@ -253,10 +266,9 @@ async function uid(): Promise<string> {
 
 // ---- me ----
 export async function getMe(): Promise<{ profile: Profile; labour?: LabourProfile }> {
-  // ensure_profile (db agent) creates the profile row on first login
-  await rpc('ensure_profile').catch((e) => {
-    if (!(e instanceof ApiError) || e.status !== 404) throw e;
-  });
+  // ensure_profile creates the profile row on first login. A 404 means the RPC is missing on the
+  // server; let it surface instead of failing later with a misleading "Profile not found".
+  await rpc('ensure_profile');
   const id = await uid();
   const [profile] = await req<Profile[]>(`/profiles?id=eq.${enc(id)}&select=*`);
   if (!profile) throw new ApiError(404, 'Profile not found');

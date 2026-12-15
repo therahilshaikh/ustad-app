@@ -288,6 +288,12 @@ const dict: Record<string, Record<Lang, string>> = {
   admin_more: { hi: 'Aur', en: 'More' },
   admin_back: { hi: 'Wapas', en: 'Back' },
   waiting_count: { hi: 'intezaar mein', en: 'waiting' },
+  // startup / guard failures (apiErrorCore)
+  err_missing_schema: { hi: 'Server setup adhoora hai. Admin se baat karo.', en: 'Server setup is incomplete. Contact the admin.' },
+  err_unauthenticated: { hi: 'Login pehchana nahi gaya. Dobara login karo.', en: 'Your sign-in was not recognised. Please log in again.' },
+  err_denied: { hi: 'Is account ko permission nahi hai.', en: 'This account does not have permission.' },
+  err_service: { hi: 'Server se baat nahi ho payi. Thodi der baad try karo.', en: 'Could not reach the server. Try again shortly.' },
+  err_unknown: { hi: 'Kuch galat hua', en: 'Something went wrong' },
 };
 
 const KEY = 'ustad_lang';
