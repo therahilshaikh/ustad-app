@@ -97,7 +97,7 @@ async function signInNative(): Promise<boolean> {
     headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
     body: JSON.stringify({ provider: 'google', idToken: { token: idToken } }),
   });
-  if (!r.ok) throw new Error(`sign-in failed ${r.status}`);
+  if (!r.ok) throw new Error(`Neon sign-in ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`);
   const body = await r.json().catch(() => ({}));
   const session = r.headers.get('set-auth-token') ?? body?.token;
   if (!session) throw new Error('No session from Neon Auth');

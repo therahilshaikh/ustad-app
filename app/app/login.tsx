@@ -19,9 +19,11 @@ export default function Login() {
     setErr('');
     try {
       if (await signInWithGoogle()) router.replace('/');
-    } catch (e) {
+    } catch (e: any) {
       console.warn(e);
-      setErr(t('error'));
+      // Keep the technical detail visible so a screenshot is enough to debug login
+      const detail = [e?.code, e?.message].filter(Boolean).join(' - ');
+      setErr(detail ? `${t('error')}\n${detail}` : t('error'));
     } finally {
       setBusy(false);
     }
