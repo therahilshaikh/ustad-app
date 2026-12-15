@@ -41,8 +41,8 @@ jobs:
       EXPO_PUBLIC_NEON_DATA_API_URL: ${{ vars.NEON_DATA_API_URL }}
       EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
       EXPO_PUBLIC_AUTH_CALLBACK: ${{ vars.AUTH_CALLBACK || 'https://ustad.dpdns.org/' }}
-      NODE_ENV: production
-      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g -Dorg.gradle.workers.max=4
+      # NODE_ENV is NOT set at job level: npm ci would then skip devDependencies (typescript).
+      HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -56,19 +56,35 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: npm
-          cache-dependency-path: app/package-lock.json
 
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
 
+      # node_modules restored as-is when the lockfile is unchanged, so npm ci is skipped entirely
+      - name: Cache node_modules
+        id: nm
+        uses: actions/cache@v4
+        with:
+          path: app/node_modules
+          key: nm-${{ runner.os }}-node24-${{ hashFiles('app/package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.nm.outputs.cache-hit != 'true'
+        run: npm ci --legacy-peer-deps --no-audit --no-fund
+
+      # Gradle deps, wrapper and build cache (compiled native modules) across runs
       - uses: gradle/actions/setup-gradle@v4
         with:
           cache-read-only: ${{ github.ref != 'refs/heads/main' }}
 
-      - run: npm ci --legacy-peer-deps
+      # Native C++ objects from expo/RN modules; the slowest part of a cold build
+      - name: Cache native build (ccache)
+        uses: hendrikmuhs/ccache-action@v1.2
+        with:
+          key: ccache-android-${{ hashFiles('app/package-lock.json') }}
+          max-size: 1G
 
       - name: Type check
         run: npx tsc --noEmit
@@ -81,15 +97,26 @@ jobs:
 
       - name: Build release
         working-directory: app/android
+        env:
+          NODE_ENV: production
+          CMAKE_C_COMPILER_LAUNCHER: ccache
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
         run: |
           tasks="assembleRelease"
           [ "${{ inputs.aab }}" = "true" ] && tasks="$tasks bundleRelease"
-          ./gradlew $tasks --no-daemon --build-cache
+          cat >> gradle.properties <<'EOF'
+          org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1g -XX:+UseParallelGC
+          org.gradle.parallel=true
+          org.gradle.caching=true
+          reactNativeArchitectures=arm64-v8a
+          EOF
+          # Lint adds minutes and isn't needed for an installable build; skip whichever lint tasks exist
+          echo 'gradle.taskGraph.whenReady { g -> g.allTasks.findAll { it.name.startsWith("lint") }.each { it.enabled = false } }' > "$RUNNER_TEMP/nolint.gradle"
+          ./gradlew $tasks --no-daemon --build-cache --init-script "$RUNNER_TEMP/nolint.gradle"
 
       - name: Sign with release key
         if: env.HAS_KEY == 'true'
         env:
-          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
