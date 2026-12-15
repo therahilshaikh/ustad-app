@@ -114,8 +114,12 @@ async function signInNative(): Promise<boolean> {
   });
   if (!r.ok) throw new Error(`Neon sign-in ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`);
   const body = await r.json().catch(() => ({}));
+  const found = extractSession(r, body);
+  // Neon replied with an OAuth URL instead of a session: it doesn't accept native ID tokens,
+  // so use the browser flow it does support.
+  if (!found && body?.url) return signInBrowser();
   // Fall back to the cookie the native cookie jar just stored
-  const session = extractSession(r, body) ?? 'c:';
+  const session = found ?? 'c:';
   await SecureStore.setItemAsync(K_SESSION, session);
   if (!(await fetchJwt(session))) {
     const keys = Object.keys(body ?? {}).join(',');
@@ -128,17 +132,18 @@ async function signInNative(): Promise<boolean> {
 async function signInBrowser(): Promise<boolean> {
   const res = await fetch(`${AUTH_URL}/sign-in/social`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
     body: JSON.stringify({ provider: 'google', callbackURL: CALLBACK, disableRedirect: true }),
+    credentials: 'include',
   });
-  if (!res.ok) throw new Error(`sign-in failed ${res.status}`);
+  if (!res.ok) throw new Error(`Neon sign-in ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
   const { url } = await res.json();
   const result = await WebBrowser.openAuthSessionAsync(url, APP_RETURN);
   if (result.type !== 'success') return false;
   const q = parseQuery(result.url);
   const session =
     q.session_token || q.token || (q.neon_auth_session_verifier ? `v:${q.neon_auth_session_verifier}` : '');
-  if (!session) throw new Error('No session in callback');
+  if (!session) throw new Error(`No session in callback (params: ${Object.keys(q).join(',') || 'none'})`);
   await SecureStore.setItemAsync(K_SESSION, session);
   if (!(await fetchJwt(session))) throw new Error('Could not get JWT');
   emit(true);
