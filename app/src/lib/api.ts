@@ -148,26 +148,48 @@ export class ApiError extends Error {
   }
 }
 
+// Neon scales the compute to zero when idle; the first request after that can fail with a
+// network error or 5xx while it wakes up, so those are retried with a short backoff.
+const RETRY_STATUS = new Set([502, 503, 504, 520, 522, 524]);
+const RETRY_DELAYS = [1500, 3000];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = await getToken();
   if (!token) throw new ApiError(401, 'Not signed in');
-  const res = await fetch(`${BASE}${path}`, {
-    ...init,
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json',
-      Authorization: `Bearer ${token}`,
-    },
-  });
-  const text = await res.text();
-  if (!res.ok) {
-    let msg = text;
+  for (let attempt = 0; ; attempt++) {
+    let res: Response;
     try {
-      msg = JSON.parse(text).message ?? text;
-    } catch {}
-    throw new ApiError(res.status, msg);
+      res = await fetch(`${BASE}${path}`, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+      });
+    } catch (e: any) {
+      if (attempt < RETRY_DELAYS.length) {
+        await sleep(RETRY_DELAYS[attempt]);
+        continue;
+      }
+      throw new ApiError(0, `Network error: ${e?.message ?? e}`);
+    }
+    if (RETRY_STATUS.has(res.status) && attempt < RETRY_DELAYS.length) {
+      await sleep(RETRY_DELAYS[attempt]);
+      continue;
+    }
+    const text = await res.text();
+    if (!res.ok) {
+      let msg = text;
+      try {
+        const j = JSON.parse(text);
+        msg = [j.code, j.message].filter(Boolean).join(' ') || text;
+      } catch {}
+      throw new ApiError(res.status, msg.slice(0, 200));
+    }
+    return (text ? JSON.parse(text) : null) as T;
   }
-  return (text ? JSON.parse(text) : null) as T;
 }
 
 const rpc = <T = void>(name: string, args: object = {}) =>
