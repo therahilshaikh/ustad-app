@@ -38,7 +38,6 @@ jobs:
     env:
       EXPO_PUBLIC_NEON_AUTH_URL: ${{ vars.NEON_AUTH_URL }}
       EXPO_PUBLIC_NEON_DATA_API_URL: ${{ vars.NEON_DATA_API_URL }}
-      EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
       EXPO_PUBLIC_AUTH_CALLBACK: ${{ vars.AUTH_CALLBACK || 'https://ustad.dpdns.org/' }}
       # NODE_ENV is NOT set at job level: npm ci would then skip devDependencies (typescript).
       HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
@@ -50,7 +49,6 @@ jobs:
           for v in EXPO_PUBLIC_NEON_AUTH_URL EXPO_PUBLIC_NEON_DATA_API_URL; do
             [ -n "${!v}" ] || { echo "::error::Repository variable for $v is not set"; exit 1; }
           done
-          [ -n "$EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID" ] || echo "::warning::GOOGLE_WEB_CLIENT_ID not set, app falls back to browser login"
 
       - uses: actions/setup-node@v4
         with:

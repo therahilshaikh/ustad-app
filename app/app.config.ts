@@ -29,7 +29,6 @@ const config: ExpoConfig = {
     'expo-secure-store',
     'expo-web-browser',
     'expo-notifications',
-    '@react-native-google-signin/google-signin',
     '@maplibre/maplibre-react-native',
     [
       'expo-location',
