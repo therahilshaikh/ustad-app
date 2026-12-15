@@ -139,11 +139,18 @@ async function signInBrowser(): Promise<boolean> {
   if (!res.ok) throw new Error(`Neon sign-in ${res.status}: ${(await res.text().catch(() => '')).slice(0, 200)}`);
   const { url } = await res.json();
   const result = await WebBrowser.openAuthSessionAsync(url, APP_RETURN);
+  // On Android the redirect often reopens the app via the ustad://auth route instead of
+  // resolving here; app/auth.tsx then calls completeSignInFromParams.
   if (result.type !== 'success') return false;
-  const q = parseQuery(result.url);
+  return completeSignInFromParams(parseQuery(result.url));
+}
+
+/** Finish browser login from the ustad://auth callback params. Safe to call twice. */
+export async function completeSignInFromParams(q: Record<string, string>): Promise<boolean> {
   const session =
     q.session_token || q.token || (q.neon_auth_session_verifier ? `v:${q.neon_auth_session_verifier}` : '');
   if (!session) throw new Error(`No session in callback (params: ${Object.keys(q).join(',') || 'none'})`);
+  if ((await SecureStore.getItemAsync(K_SESSION)) === session && (await SecureStore.getItemAsync(K_JWT))) return true;
   await SecureStore.setItemAsync(K_SESSION, session);
   if (!(await fetchJwt(session))) throw new Error('Could not get JWT');
   emit(true);
