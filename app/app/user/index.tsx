@@ -1,17 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, Platform, StyleSheet, View } from 'react-native';
+import { Linking, StyleSheet, View } from 'react-native';
 import { Chip, HelperText, IconButton, Surface, Text, TextInput } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import MapView, { Circle, Marker, PROVIDER_GOOGLE } from 'react-native-maps';
+import { Camera, CameraRef, GeoJSONSource, Layer, Map, Marker } from '@maplibre/maplibre-react-native';
 import BottomSheet, { BottomSheetFooter, BottomSheetFooterProps, BottomSheetScrollView } from '@gorhom/bottom-sheet';
 import {
   Booking, SavedAddress, cancelBooking, createBooking, deleteAddress, getAddresses, getBooking, getMe, getMyBookings, getRates,
   regenOtp, reportIssue, reportNoShow, retryBooking, setMyRadius,
 } from '../../src/lib/api';
 import { t, useLang } from '../../src/lib/i18n';
-import { lastSaved, PUNE } from '../../src/lib/geo';
+import { lastSaved, MAP_STYLE, PUNE } from '../../src/lib/geo';
 import { DEPARTMENTS, SKILLS } from '../../src/lib/skills';
 import { IconCard, BigButton, IconLine, RadiusPicker, Stars, StatusChip, CancelSheet, ReportSheet, SupportLinks, nextRadius } from '../../src/components';
 import { SHIFTS, hm, shiftHours, ymd } from '../../src/screens/presets';
@@ -42,6 +42,16 @@ const ACTIVE = ['searching', 'assigned', 'accepted', 'started'];
 const CANCELLABLE = ['searching', 'assigned', 'accepted', 'no_match'];
 const KIND_ICON: Record<string, string> = { home: 'home-outline', work: 'storefront-outline', other: 'map-marker-outline' };
 
+/** Polygon approximating a circle of `m` metres (search radius overlay). */
+function circle(lat: number, lng: number, m: number): GeoJSON.Feature<GeoJSON.Polygon> {
+  const dLat = m / 111320, dLng = dLat / Math.cos((lat * Math.PI) / 180);
+  const ring = Array.from({ length: 65 }, (_, i) => {
+    const a = (i / 64) * 2 * Math.PI;
+    return [lng + dLng * Math.cos(a), lat + dLat * Math.sin(a)];
+  });
+  return { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [ring] } };
+}
+
 function nextDays(n: number) {
   const d = new Date();
   return Array.from({ length: n }, (_, i) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + i));
@@ -50,7 +60,7 @@ function nextDays(n: number) {
 export default function Book() {
   useLang();
   const insets = useSafeAreaInsets();
-  const map = useRef<MapView>(null);
+  const cam = useRef<CameraRef>(null);
   const sheet = useRef<BottomSheet>(null);
   const snapPoints = useMemo(() => ['45%', '90%'], []);
 
@@ -134,7 +144,7 @@ export default function Book() {
   const focus = step === 'trip' && result ? { lat: result.lat, lng: result.lng } : addr ? { lat: addr.lat, lng: addr.lng } : null;
   useEffect(() => {
     if (!focus) return;
-    map.current?.animateToRegion({ latitude: focus.lat - 0.004, longitude: focus.lng, latitudeDelta: 0.02, longitudeDelta: 0.02 }, 500);
+    cam.current?.easeTo({ center: [focus.lng, focus.lat - 0.004], zoom: 14.5, duration: 500 });
   }, [focus?.lat, focus?.lng]);
 
   // live status while the booking is in progress
@@ -260,20 +270,21 @@ export default function Book() {
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <MapView
-        ref={map}
-        style={StyleSheet.absoluteFill}
-        provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined}
-        initialRegion={{ latitude: PUNE.lat, longitude: PUNE.lng, latitudeDelta: 0.05, longitudeDelta: 0.05 }}
-        toolbarEnabled={false}
-        showsMyLocationButton={false}
-      >
-        {focus && <Marker coordinate={{ latitude: focus.lat, longitude: focus.lng }} pinColor={colors.accent} />}
+      <Map style={StyleSheet.absoluteFill} mapStyle={MAP_STYLE} attribution
+        attributionPosition={{ top: insets.top + 8, left: 8 }} logo={false} compass={false}>
+        <Camera ref={cam} initialViewState={{ center: [PUNE.lng, PUNE.lat], zoom: 13 }} />
         {focus && (step === 'radius' || step === 'confirm') && (
-          <Circle center={{ latitude: focus.lat, longitude: focus.lng }} radius={radius * 1000}
-            strokeColor={colors.primary} strokeWidth={1.5} fillColor="rgba(17,17,17,0.06)" />
+          <GeoJSONSource id="radius" data={circle(focus.lat, focus.lng, radius * 1000)}>
+            <Layer id="radius-fill" type="fill" paint={{ 'fill-color': 'rgba(17,17,17,0.06)' }} />
+            <Layer id="radius-line" type="line" paint={{ 'line-color': colors.primary, 'line-width': 1.5 }} />
+          </GeoJSONSource>
         )}
-      </MapView>
+        {focus && (
+          <Marker lngLat={[focus.lng, focus.lat]} anchor="bottom">
+            <MaterialCommunityIcons name="map-marker" size={44} color={colors.accent} />
+          </Marker>
+        )}
+      </Map>
 
       <View style={[styles.topBar, { top: insets.top + 8 }]}>
         <Surface elevation={0} style={styles.pill}>

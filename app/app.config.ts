@@ -20,11 +20,6 @@ const config: ExpoConfig = {
     predictiveBackGestureEnabled: false,
     package: 'com.ustad.app',
     permissions: ['ACCESS_COARSE_LOCATION', 'ACCESS_FINE_LOCATION'],
-    config: {
-      googleMaps: {
-        apiKey: process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY ?? '',
-      },
-    },
   },
   web: {
     favicon: './assets/favicon.png',
@@ -35,6 +30,7 @@ const config: ExpoConfig = {
     'expo-web-browser',
     'expo-notifications',
     '@react-native-google-signin/google-signin',
+    '@maplibre/maplibre-react-native',
     [
       'expo-location',
       {

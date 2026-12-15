@@ -1,14 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Keyboard, Platform, ScrollView, StyleSheet, View } from 'react-native';
+import { Keyboard, NativeSyntheticEvent, ScrollView, StyleSheet, View } from 'react-native';
 import { Checkbox, Chip, FAB, HelperText, IconButton, List, Searchbar, Surface, Text, TextInput } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import MapView, { PROVIDER_GOOGLE, Region } from 'react-native-maps';
+import { Camera, CameraRef, Map, UserLocation, ViewStateChangeEvent } from '@maplibre/maplibre-react-native';
 import * as Location from 'expo-location';
 import { AddressKind, getAddresses, upsertAddress } from '../../src/lib/api';
 import { t, useLang } from '../../src/lib/i18n';
-import { lastSaved, Place, placeText, PUNE, reversePlace, searchPlaces } from '../../src/lib/geo';
+import { lastSaved, MAP_STYLE, Place, placeText, PUNE, reversePlace, searchPlaces } from '../../src/lib/geo';
 import { BigButton } from '../../src/components';
 import { colors, radius } from '../../src/theme';
 
@@ -17,12 +17,12 @@ const KINDS: { kind: AddressKind; key: string; icon: string }[] = [
   { kind: 'work', key: 'lbl_work', icon: 'storefront-outline' },
   { kind: 'other', key: 'lbl_other', icon: 'map-marker-outline' },
 ];
-const DELTA = { latitudeDelta: 0.008, longitudeDelta: 0.008 };
+const ZOOM = 16;
 
 export default function AddressPicker() {
   useLang();
   const insets = useSafeAreaInsets();
-  const map = useRef<MapView>(null);
+  const cam = useRef<CameraRef>(null);
   const [center, setCenter] = useState(PUNE);
   const [place, setPlace] = useState<Place | null>(null);
   const [finding, setFinding] = useState(false);
@@ -57,7 +57,7 @@ export default function AddressPicker() {
   }, [q]);
 
   function goTo(lat: number, lng: number) {
-    map.current?.animateToRegion({ latitude: lat, longitude: lng, ...DELTA }, 400);
+    cam.current?.easeTo({ center: [lng, lat], zoom: ZOOM, duration: 400 });
   }
 
   async function myLocation(silent = false) {
@@ -74,8 +74,10 @@ export default function AddressPicker() {
     }
   }
 
-  async function onRegion(r: Region) {
-    setCenter({ lat: r.latitude, lng: r.longitude });
+  async function onRegion(e: NativeSyntheticEvent<ViewStateChangeEvent>) {
+    const [lng, lat] = e.nativeEvent.center;
+    const r = { latitude: lat, longitude: lng };
+    setCenter({ lat, lng });
     revAbort.current?.abort();
     const ac = new AbortController();
     revAbort.current = ac;
@@ -119,16 +121,11 @@ export default function AddressPicker() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
       <View style={{ flex: 1 }}>
-        <MapView
-          ref={map}
-          style={StyleSheet.absoluteFill}
-          provider={Platform.OS === 'android' ? PROVIDER_GOOGLE : undefined}
-          initialRegion={{ latitude: PUNE.lat, longitude: PUNE.lng, ...DELTA }}
-          onRegionChangeComplete={onRegion}
-          showsUserLocation
-          showsMyLocationButton={false}
-          toolbarEnabled={false}
-        />
+        <Map style={StyleSheet.absoluteFill} mapStyle={MAP_STYLE} onRegionDidChange={onRegion}
+          attribution attributionPosition={{ bottom: 8, left: 8 }} logo={false} compass={false}>
+          <Camera ref={cam} initialViewState={{ center: [PUNE.lng, PUNE.lat], zoom: ZOOM }} />
+          <UserLocation />
+        </Map>
         {/* fixed center pin: tip sits on the map center */}
         <View pointerEvents="none" style={styles.pinWrap}>
           <MaterialCommunityIcons name="map-marker" size={48} color={colors.primary} style={{ marginBottom: 48 }} />

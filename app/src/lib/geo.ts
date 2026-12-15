@@ -1,6 +1,9 @@
 // Photon geocoder (komoot): free, no key. https://photon.komoot.io
 const PHOTON = 'https://photon.komoot.io';
 
+// OpenFreeMap vector style (free, no key). Attribution (OpenFreeMap / OpenStreetMap contributors) is in the style.
+export const MAP_STYLE = 'https://tiles.openfreemap.org/styles/liberty';
+
 export type Place = { lat: number; lng: number; title: string; line: string };
 export const PUNE = { lat: 18.5204, lng: 73.8567 };
 
