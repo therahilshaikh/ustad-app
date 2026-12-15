@@ -1,15 +1,22 @@
 import React, { useCallback, useState } from 'react';
 import { FlatList, RefreshControl, View } from 'react-native';
-import { Avatar, Button, Card, SegmentedButtons } from 'react-native-paper';
+import { Avatar, Button, Card, HelperText, SegmentedButtons, Text, TextInput } from 'react-native-paper';
 import { useFocusEffect } from 'expo-router';
-import { adminListLabour, adminSetLabourStatus, adminListBookings } from '../../src/lib/api';
+import {
+  adminListLabour, adminSetLabourStatus, adminListBookings, getRates, adminSetRate, adminListFlagged, adminSetFlag,
+  adminListReports, adminSetSetting, getSettings,
+} from '../../src/lib/api';
 import { t, useLang } from '../../src/lib/i18n';
 import { SKILLS } from '../../src/lib/skills';
-import { StatusChip, Empty, IconLine } from '../../src/components';
+import { StatusChip, Empty, IconLine, Stars } from '../../src/components';
 import { hm } from '../../src/screens/presets';
 import { colors } from '../../src/theme';
 
-type Tab = 'pending' | 'all' | 'bookings';
+type Tab = 'pending' | 'all' | 'bookings' | 'rates' | 'flagged' | 'reports' | 'settings';
+const SETTING_KEYS = [
+  { key: 'support_phone', label: 'support_phone', icon: 'phone' },
+  { key: 'support_whatsapp', label: 'support_whatsapp_no', icon: 'whatsapp' },
+];
 
 function skillText(codes: string[] | null | undefined) {
   return (codes ?? []).map((c) => {
@@ -24,11 +31,19 @@ export default function Admin() {
   const [rows, setRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [edit, setEdit] = useState<Record<string, string>>({});
+  const [rateErr, setRateErr] = useState<string | null>(null);
+  const [settings, setSettings] = useState<Record<string, string>>({});
+  const [setMsg, setSetMsg] = useState<string | null>(null);
 
   const load = useCallback(async (which: Tab) => {
     setLoading(true);
     try {
+      if (which === 'settings') { setSettings(await getSettings()); setRows([]); return; }
       const r = which === 'bookings' ? await adminListBookings()
+        : which === 'rates' ? await getRates()
+        : which === 'flagged' ? await adminListFlagged()
+        : which === 'reports' ? await adminListReports()
         : await adminListLabour(which === 'pending' ? 'pending' : undefined);
       setRows((r as any[]) ?? []);
     } finally {
@@ -42,13 +57,40 @@ export default function Admin() {
     try { await adminSetLabourStatus(id, status); await load(tab); } finally { setBusyId(null); }
   }
 
+  async function clearFlag(id: string) {
+    setBusyId(id);
+    try { await adminSetFlag(id, false); await load(tab); } finally { setBusyId(null); }
+  }
+
+  function reportCard(r: any) {
+    return (
+      <Card mode="outlined">
+        <Card.Title
+          title={r.reason}
+          subtitle={`${t('booking_no')} #${r.booking_id}   ${String(r.created_at ?? '').slice(0, 10)}`}
+          left={(p) => <Avatar.Icon {...p} icon="flag-outline" color={colors.rejected} style={{ backgroundColor: colors.rejected + '22' }} />}
+        />
+        <Card.Content>
+          <IconLine icon="account-outline">{String(r.reporter_id)}</IconLine>
+          {!!r.against_id && <IconLine icon="account-alert-outline">{String(r.against_id)}</IconLine>}
+        </Card.Content>
+      </Card>
+    );
+  }
+
+  async function saveSetting(key: string) {
+    setBusyId(key); setSetMsg(null);
+    try { await adminSetSetting(key, (settings[key] ?? '').trim()); setSetMsg('saved'); }
+    catch { setSetMsg('save_error'); } finally { setBusyId(null); }
+  }
+
   function labourCard(l: any) {
     const id = String(l.user_id);
     const busy = busyId === id;
     const name = l.name ?? l.profiles?.name ?? l.profile?.name ?? '-';
     const phone = l.phone ?? l.profiles?.phone ?? l.profile?.phone ?? '-';
     return (
-      <Card>
+      <Card mode="outlined">
         <Card.Title
           title={name}
           subtitle={`${phone}   Aadhaar XXXX-XXXX-${l.aadhaar_last4 ?? '????'}`}
@@ -58,13 +100,24 @@ export default function Admin() {
         <Card.Content>
           <IconLine icon="tools">{skillText(l.skills)}</IconLine>
           <IconLine icon="star-outline">{`${l.experience_years ?? 0} ${t('years')}`}</IconLine>
+          <Stars value={l.rating_avg} count={l.rating_count ?? 0} />
+          <IconLine icon="briefcase-check">{`${l.jobs_done ?? 0} ${t('jobs_done')}`}</IconLine>
+          <IconLine icon="map-marker-radius">{`${l.max_travel_km ?? 5} km`}</IconLine>
+          {(Number(l.no_show_count) > 0 || Number(l.cancel_count) > 0 || l.flagged) && (
+            <IconLine icon="flag" color={l.flagged ? colors.rejected : colors.pending}>
+              {`${l.flagged ? t('flagged') + '  ' : ''}${t('no_show_count')}: ${l.no_show_count ?? 0}  ${t('cancel_count')}: ${l.cancel_count ?? 0}`}
+            </IconLine>
+          )}
           {!!l.address && <IconLine icon="map-marker-outline">{l.address}</IconLine>}
         </Card.Content>
         <Card.Actions>
-          {l.status !== 'rejected' && (
+          {tab === 'flagged' && l.flagged && (
+            <Button icon="flag-remove-outline" mode="outlined" loading={busy} disabled={busy} onPress={() => clearFlag(id)}>{t('clear_flag')}</Button>
+          )}
+          {tab !== 'flagged' && l.status !== 'rejected' && (
             <Button icon="close" textColor={colors.rejected} disabled={busy} onPress={() => setStatus(id, 'rejected')}>{t('reject')}</Button>
           )}
-          {l.status !== 'approved' && (
+          {tab !== 'flagged' && l.status !== 'approved' && (
             <Button icon="check" mode="contained" loading={busy} disabled={busy} onPress={() => setStatus(id, 'approved')}>{t('approve')}</Button>
           )}
         </Card.Actions>
@@ -76,7 +129,7 @@ export default function Admin() {
     const s = SKILLS.find((x) => x.code === b.skill);
     const tint = s?.tint ?? colors.primary;
     return (
-      <Card>
+      <Card mode="outlined">
         <Card.Title
           title={s ? t(s.code) : b.skill}
           subtitle={`${b.work_date}   ${hm(b.start_time)}-${hm(b.end_time)}`}
@@ -86,7 +139,42 @@ export default function Admin() {
         <Card.Content>
           {!!b.labour_name && <IconLine icon="account-hard-hat">{b.labour_name}</IconLine>}
           {!!b.address && <IconLine icon="map-marker-outline">{b.address}</IconLine>}
+          {b.labour_rating != null && !!b.labour_name && <Stars value={b.labour_rating} />}
+          {b.est_amount != null && <IconLine icon="cash">{`Rs ${b.est_amount}`}</IconLine>}
+          {!!b.cancel_reason && <IconLine icon="information-outline">{b.cancel_reason}</IconLine>}
         </Card.Content>
+      </Card>
+    );
+  }
+
+  async function saveRate(skill: string) {
+    const v = Number(edit[skill]);
+    if (!(v > 0)) return;
+    setBusyId(skill);
+    setRateErr(null);
+    try { await adminSetRate(skill, v); setEdit({ ...edit, [skill]: '' }); await load('rates'); }
+    catch { setRateErr(skill); } finally { setBusyId(null); }
+  }
+
+  function rateCard(r: any) {
+    const s = SKILLS.find((x) => x.code === r.skill);
+    const tint = s?.tint ?? colors.primary;
+    const val = edit[r.skill] ?? '';
+    return (
+      <Card mode="outlined">
+        <Card.Title
+          title={s ? t(s.code) : r.skill}
+          subtitle={`Rs ${r.hourly_rate} / ${t('hour')}`}
+          left={(p) => <Avatar.Icon {...p} icon={s?.icon ?? 'tools'} color={tint} style={{ backgroundColor: tint + '22' }} />}
+        />
+        <Card.Content style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <TextInput mode="outlined" dense keyboardType="number-pad" maxLength={5} style={{ flex: 1 }}
+            label={t('new_rate')} value={val} left={<TextInput.Icon icon="cash" />}
+            onChangeText={(v) => setEdit({ ...edit, [r.skill]: v.replace(/[^0-9]/g, '') })} />
+          <Button mode="contained" icon="check" disabled={!(Number(val) > 0) || busyId === r.skill}
+            loading={busyId === r.skill} onPress={() => saveRate(r.skill)}>{t('save')}</Button>
+        </Card.Content>
+        {rateErr === r.skill && <HelperText type="error">{t('error')}</HelperText>}
       </Card>
     );
   }
@@ -101,16 +189,43 @@ export default function Admin() {
           { value: 'pending', label: t('tab_pending'), icon: 'clock-outline' },
           { value: 'all', label: t('tab_all'), icon: 'account-group' },
           { value: 'bookings', label: t('tab_bookings'), icon: 'clipboard-list-outline' },
+          { value: 'rates', label: t('tab_rates'), icon: 'cash' },
         ]}
       />
+      <SegmentedButtons
+        style={{ marginHorizontal: 12, marginBottom: 4 }}
+        value={tab}
+        onValueChange={(v) => { setRows([]); setTab(v as Tab); }}
+        buttons={[
+          { value: 'flagged', label: t('tab_flagged'), icon: 'flag-outline' },
+          { value: 'reports', label: t('tab_reports'), icon: 'alert-octagon-outline' },
+          { value: 'settings', label: t('tab_settings'), icon: 'cog-outline' },
+        ]}
+      />
+      {tab === 'settings' ? (
+        <View style={{ padding: 12, gap: 12 }}>
+          {SETTING_KEYS.map((k) => (
+            <View key={k.key} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <TextInput mode="outlined" keyboardType="phone-pad" style={{ flex: 1 }} label={t(k.label)}
+                left={<TextInput.Icon icon={k.icon} />} value={settings[k.key] ?? ''}
+                onChangeText={(v) => setSettings({ ...settings, [k.key]: v.replace(/[^0-9+]/g, '') })} />
+              <Button mode="contained" icon="check" loading={busyId === k.key} disabled={busyId === k.key}
+                onPress={() => saveSetting(k.key)}>{t('save')}</Button>
+            </View>
+          ))}
+          {setMsg && <Text style={{ color: setMsg === 'saved' ? colors.approved : colors.rejected }}>{t(setMsg)}</Text>}
+        </View>
+      ) : (
       <FlatList
         data={rows}
-        keyExtractor={(r) => String(tab === 'bookings' ? r.id : r.user_id)}
+        keyExtractor={(r) => String(tab === 'bookings' || tab === 'reports' ? r.id : tab === 'rates' ? r.skill : r.user_id)}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={() => load(tab)} />}
         ListEmptyComponent={loading ? undefined : <Empty illustration="empty" text={t('nothing_here')} />}
         contentContainerStyle={{ padding: 12, gap: 12 }}
-        renderItem={({ item }) => (tab === 'bookings' ? bookingCard(item) : labourCard(item))}
+        renderItem={({ item }) => (tab === 'bookings' ? bookingCard(item) : tab === 'rates' ? rateCard(item)
+          : tab === 'reports' ? reportCard(item) : labourCard(item))}
       />
+      )}
     </View>
   );
 }

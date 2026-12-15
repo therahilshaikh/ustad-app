@@ -3,7 +3,7 @@ import { Pressable, StyleProp, View, ViewStyle } from 'react-native';
 import { Surface, Text } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import type { IconName } from '../lib/skills';
-import { colors, sticker } from '../theme';
+import { colors, radius, sticker } from '../theme';
 
 type Props = {
   icon: IconName;
@@ -23,15 +23,15 @@ export function IconCard({ icon, tint = colors.primary, title, subtitle, onPress
   const circle = Math.round(iconSize * 1.6);
   const body = (
     <Surface
-      elevation={selected ? 3 : 1}
+      elevation={0}
       style={[
         {
-          borderRadius: 24,
+          borderRadius: radius,
           padding: 16,
-          marginVertical: 8,
-          backgroundColor: selected ? colors.selected : colors.card,
-          borderWidth: selected ? 3 : 0,
-          borderColor: colors.primary,
+          marginVertical: 6,
+          backgroundColor: selected ? colors.selected : colors.surface,
+          borderWidth: selected ? 2 : 1,
+          borderColor: selected ? colors.primary : colors.border,
         },
         style,
       ]}

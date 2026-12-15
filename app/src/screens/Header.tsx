@@ -13,6 +13,7 @@ function HeaderActions() {
   return (
     <>
       <Appbar.Action icon="translate" accessibilityLabel={t('lang_toggle')} onPress={() => setLang(lang === 'hi' ? 'en' : 'hi')} />
+      <Appbar.Action icon="cog-outline" accessibilityLabel={t('settings_title')} onPress={() => router.push('/settings')} />
       <Appbar.Action icon="logout" accessibilityLabel={t('logout')} onPress={async () => { await signOut(); router.replace('/login'); }} />
     </>
   );

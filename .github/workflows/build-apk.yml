@@ -2,7 +2,7 @@
 # Run from Actions > Build APK > Run workflow, then download the "ustad-android" artifact.
 #
 # Config (Settings > Secrets and variables > Actions):
-#   Variables: NEON_AUTH_URL, NEON_DATA_API_URL, GOOGLE_WEB_CLIENT_ID, AUTH_CALLBACK (optional)
+#   Variables: NEON_AUTH_URL, NEON_DATA_API_URL, GOOGLE_WEB_CLIENT_ID, AUTH_CALLBACK (optional), GOOGLE_MAPS_KEY
 #   Secrets (release signing, optional): ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
 #            ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
 # Without the signing secrets the APK is signed with the debug key: fine for sideloading,
@@ -41,6 +41,7 @@ jobs:
       EXPO_PUBLIC_NEON_DATA_API_URL: ${{ vars.NEON_DATA_API_URL }}
       EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
       EXPO_PUBLIC_AUTH_CALLBACK: ${{ vars.AUTH_CALLBACK || 'https://ustad.dpdns.org/' }}
+      EXPO_PUBLIC_GOOGLE_MAPS_KEY: ${{ vars.GOOGLE_MAPS_KEY }}
       # NODE_ENV is NOT set at job level: npm ci would then skip devDependencies (typescript).
       HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
     steps:

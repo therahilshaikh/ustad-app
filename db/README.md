@@ -1,5 +1,14 @@
+# Ustad DB setup (Neon)
+
 1. In Neon console, enable Neon Auth and the Data API for the project (this creates the `authenticated` role and `pg_session_jwt`).
-2. Open SQL Editor, paste all of `schema.sql`, click Run. It is safe to run again after changes.
+2. Open SQL Editor. For a fresh setup (or to wipe and rebuild), paste all of `reset.sql` and Run, then paste all of `schema.sql` and Run.
+   `reset.sql` deletes all app data. It does not touch extensions or `neon_auth`. `schema.sql` only creates, so it must run on an empty schema (run `reset.sql` first).
 3. Sign in once in the app with your Google account so your profile row exists.
 4. Make yourself admin: `UPDATE profiles SET role='admin' WHERE id = (SELECT id FROM profiles WHERE name = 'Your Name');` (or `WHERE id = '<auth user id>'`).
-5. Writes go only through `/rpc/*` functions; tables are read-only for clients (RLS filters rows).
+5. Writes go only through `/rpc/*` functions. Tables are read-only for clients (RLS filters rows).
+   Address book: read own rows from `saved_addresses`; write via `upsert_address` / `delete_address`. Bookings keep their own lat/lng/address snapshot; `address_id` becomes null if the address is deleted.
+   Read bookings from `bookings_view`: it has party names, rating, phones (after accept) and the start OTP (customer only). `bookings.start_otp` is not readable directly.
+   v2.2: `start_job` with a wrong OTP does not raise; it returns the row still `accepted` with `otp_attempts` + 1 (after 5 it raises `too many attempts`; owner calls `regen_otp`). Push: `save_push_token`, then `push_targets(booking_id)` gives the other party's token. Flagged labour (2 no-shows or 3 labour cancels) is never assigned; admin clears with `admin_set_flag`. Support numbers live in `app_settings` (`admin_set_setting`).
+
+Test (from this folder, all rolled back): `DATABASE_URL=... node test.js`.
+Apply from CLI: `node apply.js reset.sql` then `node apply.js schema.sql`.

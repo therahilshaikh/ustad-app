@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, View } from 'react-native';
-import { HelperText, IconButton, Text, TextInput } from 'react-native-paper';
+import { Checkbox, HelperText, IconButton, Text, TextInput } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
 import { getMe, registerLabour } from '../../src/lib/api';
 import { t, useLang } from '../../src/lib/i18n';
-import { SkillPicker, BigButton, IconLine } from '../../src/components';
+import { SkillPicker, BigButton, IconLine, RadiusPicker } from '../../src/components';
 import { useMyLocation } from '../../src/screens/useLocation';
 import { colors } from '../../src/theme';
 
@@ -16,6 +16,8 @@ export default function Register() {
   const [aadhaar, setAadhaar] = useState('');
   const [skills, setSkills] = useState<string[]>([]);
   const [exp, setExp] = useState(0);
+  const [consent, setConsent] = useState(false);
+  const [maxKm, setMaxKm] = useState(5);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const { loc, busy, error: locErr, fetchLoc } = useMyLocation();
@@ -29,7 +31,7 @@ export default function Register() {
 
   const phoneOk = /^[0-9]{10}$/.test(phone);
   const aadhaarOk = /^[0-9]{12}$/.test(aadhaar);
-  const ok = !!name.trim() && phoneOk && aadhaarOk && skills.length > 0 && !!loc;
+  const ok = !!name.trim() && phoneOk && aadhaarOk && skills.length > 0 && !!loc && consent && maxKm >= 1 && maxKm <= 50;
 
   async function submit() {
     if (!ok || !loc) return;
@@ -39,6 +41,7 @@ export default function Register() {
       await registerLabour({
         name: name.trim(), phone, aadhaar, skills, experience: exp,
         lat: loc.lat, lng: loc.lng, address: loc.address,
+        consent, max_travel_km: maxKm,
       });
       router.replace('/labour');
     } catch {
@@ -62,6 +65,14 @@ export default function Register() {
       <HelperText type={aadhaar.length > 0 && !aadhaarOk ? 'error' : 'info'} visible>
         {t(aadhaar.length > 0 && !aadhaarOk ? 'aadhaar_invalid' : 'aadhaar_note')}
       </HelperText>
+      <Checkbox.Item
+        label={t('aadhaar_consent')}
+        status={consent ? 'checked' : 'unchecked'}
+        onPress={() => setConsent(!consent)}
+        position="leading"
+        labelStyle={{ textAlign: 'left', fontSize: 18 }}
+      />
+      <HelperText type="error" visible={aadhaarOk && !consent}>{t('consent_needed')}</HelperText>
 
       <IconLine icon="tools" variant="titleMedium" color={colors.secondary}>{t('pick_skills')}</IconLine>
       <SkillPicker value={skills} onChange={setSkills} />
@@ -74,6 +85,9 @@ export default function Register() {
         <Text variant="headlineMedium">{exp} {t('years')}</Text>
         <IconButton icon="plus" mode="contained" onPress={() => setExp(Math.min(50, exp + 1))} />
       </View>
+
+      <IconLine icon="map-marker-radius" variant="titleMedium" color={colors.secondary}>{t('max_travel')}</IconLine>
+      <RadiusPicker value={maxKm} onChange={setMaxKm} />
 
       <BigButton mode="outlined" icon="crosshairs-gps" loading={busy} onPress={fetchLoc}>{t('my_location')}</BigButton>
       {loc && (

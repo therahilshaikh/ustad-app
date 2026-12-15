@@ -6,6 +6,7 @@ import { useSession, signOut } from '../src/lib/auth';
 import { getMe, ApiError } from '../src/lib/api';
 import { BigButton, Empty } from '../src/components';
 import { useI18n } from '../src/lib/i18n';
+import { registerPush } from '../src/lib/push';
 
 type Target = '/login' | '/onboarding' | '/labour' | '/user' | '/admin';
 
@@ -23,6 +24,7 @@ export default function Index() {
     getMe()
       .then(({ profile }) => {
         const r = profile.role;
+        registerPush();
         setTarget(r === 'labour' ? '/labour' : r === 'user' ? '/user' : r === 'admin' ? '/admin' : '/onboarding');
       })
       .catch((e) => {

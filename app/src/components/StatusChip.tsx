@@ -12,6 +12,7 @@ const MAP: Record<LabourStatus | BookingStatus, { icon: IconName; key: string; c
   searching: { icon: 'magnify', key: 'bSearching', color: colors.pending },
   assigned: { icon: 'send', key: 'bAssigned', color: colors.pending },
   accepted: { icon: 'check-circle', key: 'bAccepted', color: colors.approved },
+  started: { icon: 'progress-wrench', key: 'bStarted', color: colors.approved },
   done: { icon: 'check-all', key: 'bDone', color: colors.approved },
   cancelled: { icon: 'cancel', key: 'bCancelled', color: colors.muted },
   no_match: { icon: 'account-search-outline', key: 'bNoMatch', color: colors.rejected },
