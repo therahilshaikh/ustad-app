@@ -17,6 +17,7 @@
 import * as WebBrowser from 'expo-web-browser';
 import * as SecureStore from 'expo-secure-store';
 import { useEffect, useState } from 'react';
+import { createVerifierExchange } from './authCore';
 
 WebBrowser.maybeCompleteAuthSession();
 
@@ -29,6 +30,7 @@ const ORIGIN = 'https://ustad.dpdns.org';
 const VERIFIER_PARAM = 'neon_auth_session_verifier';
 const K_SESSION = 'ustad_session';
 const K_JWT = 'ustad_jwt';
+const K_WORKSPACE = 'ustad_workspace';  // owned by workspace.ts; cleared here on sign-out
 
 type Listener = (signedIn: boolean) => void;
 const listeners = new Set<Listener>();
@@ -53,11 +55,13 @@ function jwtClaims(jwt: string): { exp?: number; sub?: string } {
   }
 }
 
+type SessionResult = { jwt: string; token?: string };
+
 /**
- * GET /get-session and keep the JWT from `set-auth-jwt`. With a verifier this completes the
- * OAuth login; without one it refreshes using the session cookie / stored session token.
+ * GET /get-session and return the JWT from `set-auth-jwt` (not stored). With a verifier this
+ * completes the OAuth login; without one it refreshes using the session cookie / stored token.
  */
-async function fetchSession(verifier?: string): Promise<string> {
+async function requestSession(verifier?: string): Promise<SessionResult> {
   const url = verifier ? `${AUTH_URL}/get-session?${VERIFIER_PARAM}=${encodeURIComponent(verifier)}` : `${AUTH_URL}/get-session`;
   const headers: Record<string, string> = { Origin: ORIGIN };
   const stored = await SecureStore.getItemAsync(K_SESSION);
@@ -69,10 +73,32 @@ async function fetchSession(verifier?: string): Promise<string> {
   if (!body?.session) throw new Error('Neon returned no session (login expired, try again)');
   const jwt = res.headers.get('set-auth-jwt');
   if (!jwt) throw new Error('Neon returned no JWT (set-auth-jwt header missing)');
-  if (body.session.token) await SecureStore.setItemAsync(K_SESSION, String(body.session.token));
-  await SecureStore.setItemAsync(K_JWT, jwt);
-  return jwt;
+  return { jwt, token: body.session.token ? String(body.session.token) : undefined };
 }
+
+async function storeSession(r: SessionResult): Promise<void> {
+  if (r.token) await SecureStore.setItemAsync(K_SESSION, r.token);
+  await SecureStore.setItemAsync(K_JWT, r.jwt);
+}
+
+async function clearStored(): Promise<void> {
+  await SecureStore.deleteItemAsync(K_SESSION);
+  await SecureStore.deleteItemAsync(K_JWT);
+  await SecureStore.deleteItemAsync(K_WORKSPACE).catch(() => {});
+}
+
+async function fetchSession(): Promise<string> {
+  const r = await requestSession();
+  await storeSession(r);
+  return r.jwt;
+}
+
+// Browser result and ustad://auth route may both deliver the same one-use verifier.
+const verifierExchange = createVerifierExchange<SessionResult>({
+  request: requestSession,
+  commit: storeSession,
+  discard: clearStored,
+});
 
 export async function signInWithGoogle(): Promise<boolean> {
   if (!AUTH_URL) throw new Error('EXPO_PUBLIC_NEON_AUTH_URL missing');
@@ -91,14 +117,17 @@ export async function signInWithGoogle(): Promise<boolean> {
   return completeSignInFromParams(parseQuery(result.url));
 }
 
-/** Finish login from the ustad://auth callback params. Safe to call twice. */
+/**
+ * Finish login from the ustad://auth callback params. Safe to call twice (concurrently or not)
+ * with the same verifier: one exchange is shared. Returns false if a sign-out superseded it.
+ */
 export async function completeSignInFromParams(q: Record<string, string>): Promise<boolean> {
   if (q.error) throw new Error(`Google/Neon error: ${q.error}`);
   const verifier = q[VERIFIER_PARAM];
   if (!verifier) throw new Error(`No ${VERIFIER_PARAM} in callback (params: ${Object.keys(q).join(',') || 'none'})`);
-  await fetchSession(verifier);
-  emit(true);
-  return true;
+  const ok = await verifierExchange.complete(verifier);
+  if (ok) emit(true);
+  return ok;
 }
 
 export async function getToken(): Promise<string | null> {
@@ -114,12 +143,12 @@ export async function getToken(): Promise<string | null> {
 }
 
 export async function signOut(): Promise<void> {
+  verifierExchange.reset(); // in-flight logins must not sign back in
   const session = await SecureStore.getItemAsync(K_SESSION);
   const headers: Record<string, string> = { Origin: ORIGIN };
   if (session) headers.Authorization = `Bearer ${session}`;
   fetch(`${AUTH_URL}/sign-out`, { method: 'POST', headers, credentials: 'include' }).catch(() => {});
-  await SecureStore.deleteItemAsync(K_SESSION);
-  await SecureStore.deleteItemAsync(K_JWT);
+  await clearStored();
   emit(false);
 }
 

@@ -9,3 +9,4 @@ export * from './Stars';
 export * from './RadiusPicker';
 export * from './Sheets';
 export * from './Support';
+export * from './Layout';

@@ -1,6 +1,6 @@
 import { Button } from 'react-native-paper';
 import { StyleProp, ViewStyle } from 'react-native';
-import { colors, radius } from '../theme';
+import { colors, radius, touch } from '../theme';
 
 type Props = {
   label?: string;
@@ -27,12 +27,13 @@ export function BigButton({ label: labelProp, children, icon, onPress, loading, 
       buttonColor={mode === 'contained' ? color ?? colors.primary : undefined}
       textColor={mode === 'contained' ? colors.onPrimary : color ?? colors.text}
       style={[
-        { borderRadius: radius, marginVertical: 6 },
-        mode === 'outlined' && { borderColor: colors.border, borderWidth: 1.5 },
+        { borderRadius: radius, marginVertical: 4, minHeight: touch.primary, justifyContent: 'center' },
+        mode === 'outlined' && { borderColor: colors.border, borderWidth: 1 },
         style,
       ]}
-      contentStyle={{ paddingVertical: 12 }}
-      labelStyle={{ fontSize: 20, fontWeight: '700' }}
+      contentStyle={{ minHeight: touch.primary }}
+      labelStyle={{ fontSize: 16, lineHeight: 24, fontWeight: '700' }}
+      accessibilityRole="button"
     >
       {label}
     </Button>

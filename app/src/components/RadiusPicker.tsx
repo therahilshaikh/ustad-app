@@ -21,13 +21,13 @@ export function RadiusPicker({ value, onChange }: { value: number; onChange: (km
   const bad = custom && text.length > 0 && !(n >= 1 && n <= 50);
   return (
     <View style={{ gap: 10 }}>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'center' }}>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 10, justifyContent: 'flex-start' }}>
         {RADIUS_CHIPS.map((km) => (
           <Chip key={km} icon="map-marker-radius" selected={!custom && value === km} showSelectedOverlay
-            style={{ paddingVertical: 8 }} textStyle={{ fontSize: 20 }}
+            style={{ minHeight: 48, justifyContent: 'center' }} textStyle={{ fontSize: 16 }}
             onPress={() => { setCustom(false); onChange(km); }}>{`${km} km`}</Chip>
         ))}
-        <Chip icon="pencil" selected={custom} showSelectedOverlay style={{ paddingVertical: 8 }} textStyle={{ fontSize: 20 }}
+        <Chip icon="pencil" selected={custom} showSelectedOverlay style={{ minHeight: 48, justifyContent: 'center' }} textStyle={{ fontSize: 16 }}
           onPress={() => setCustom(true)}>{t('radius_custom')}</Chip>
       </View>
       {custom && (

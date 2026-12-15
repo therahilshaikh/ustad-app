@@ -1,9 +1,9 @@
 import { getToken, getUserId } from './auth';
 import { t } from './i18n';
+import { SAFE_RPCS, type Workspaces } from './workspaceCore';
 
 const BASE = (process.env.EXPO_PUBLIC_NEON_DATA_API_URL ?? '').replace(/\/$/, '');
 
-export type Role = 'user' | 'labour' | 'admin';
 export type LabourStatus = 'pending' | 'approved' | 'rejected';
 export type BookingStatus = 'searching' | 'assigned' | 'accepted' | 'started' | 'done' | 'cancelled' | 'no_match';
 
@@ -12,7 +12,6 @@ export interface Profile {
   name: string | null;
   phone: string | null;
   photo_url: string | null;
-  role: Role | null;
   lang: 'hi' | 'en' | null;
   default_radius_km?: number | null;
   created_at: string;
@@ -150,13 +149,16 @@ export class ApiError extends Error {
 
 // Neon scales the compute to zero when idle; the first request after that can fail with a
 // network error or 5xx while it wakes up, so those are retried with a short backoff.
+// Only reads and SAFE_RPCS are replayed: a write may have landed before the failure and the
+// RPCs have no idempotency key, so replaying could book or cancel twice.
 const RETRY_STATUS = new Set([502, 503, 504, 520, 522, 524]);
 const RETRY_DELAYS = [1500, 3000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function req<T>(path: string, init: RequestInit = {}, retry = !init.method || init.method === 'GET'): Promise<T> {
   const token = await getToken();
   if (!token) throw new ApiError(401, 'Not signed in');
+  const tries = retry ? RETRY_DELAYS.length : 0;
   for (let attempt = 0; ; attempt++) {
     let res: Response;
     try {
@@ -169,13 +171,13 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
         },
       });
     } catch (e: any) {
-      if (attempt < RETRY_DELAYS.length) {
+      if (attempt < tries) {
         await sleep(RETRY_DELAYS[attempt]);
         continue;
       }
       throw new ApiError(0, `Network error: ${e?.message ?? e}`);
     }
-    if (RETRY_STATUS.has(res.status) && attempt < RETRY_DELAYS.length) {
+    if (RETRY_STATUS.has(res.status) && attempt < tries) {
       await sleep(RETRY_DELAYS[attempt]);
       continue;
     }
@@ -193,7 +195,7 @@ async function req<T>(path: string, init: RequestInit = {}): Promise<T> {
 }
 
 const rpc = <T = void>(name: string, args: object = {}) =>
-  req<T>(`/rpc/${name}`, { method: 'POST', body: JSON.stringify(args) });
+  req<T>(`/rpc/${name}`, { method: 'POST', body: JSON.stringify(args) }, SAFE_RPCS.has(name));
 
 const enc = encodeURIComponent;
 const one = <T>(r: T | T[]): T => (Array.isArray(r) ? r[0] : r);
@@ -258,14 +260,13 @@ export async function getMe(): Promise<{ profile: Profile; labour?: LabourProfil
   const id = await uid();
   const [profile] = await req<Profile[]>(`/profiles?id=eq.${enc(id)}&select=*`);
   if (!profile) throw new ApiError(404, 'Profile not found');
-  let labour: LabourProfile | undefined;
-  if (profile.role === 'labour') {
-    [labour] = await req<LabourProfile[]>(`/labour_profiles?user_id=eq.${enc(id)}&select=*`);
-  }
+  // Worker enrolment is independent of the open workspace, so always look it up.
+  const [labour] = await req<LabourProfile[]>(`/labour_profiles?user_id=eq.${enc(id)}&select=*`);
   return { profile: norm(profile), labour: labour && norm(labour) };
 }
 
-export const setMyRole = (role: 'user' | 'labour') => rpc('set_my_role', { p_role: role });
+/** Server-authorised workspaces for the signed-in account (docs/workspace-contract.md). */
+export const getWorkspaces = () => rpc<Workspaces>('my_workspaces');
 
 export const registerLabour = (d: RegisterLabourInput) =>
   rpc('register_labour', {

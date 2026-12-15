@@ -1,0 +1,13 @@
+{
+  "granted_by": "project owner",
+  "users": [
+    {
+      "auth_user_id": "<neon-auth-user-id-of-approved-google-account>",
+      "grant_admin": false,
+      "approve_worker": false,
+      "addresses": [
+        { "label": "Bakery", "kind": "work", "address_line": "Kharadi, Pune", "landmark": "Near EON IT Park", "lat": 18.5515, "lng": 73.9348 }
+      ]
+    }
+  ]
+}

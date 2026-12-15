@@ -29,12 +29,6 @@ export default function Bookings() {
   const [busyId, setBusyId] = useState<number | null>(null);
   const [msg, setMsg] = useState<{ id: number; key: string; error?: boolean } | null>(null);
 
-  async function act(id: number, fn: () => Promise<unknown>, done?: string) {
-    setBusyId(id); setMsg(null);
-    try { await fn(); if (done) setMsg({ id, key: done }); await load(); }
-    catch { setMsg({ id, key: 'error', error: true }); } finally { setBusyId(null); }
-  }
-
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -45,6 +39,12 @@ export default function Bookings() {
   }, []);
   useFocusEffect(useCallback(() => { load(); }, [load]));
 
+  async function act(id: number, fn: () => Promise<unknown>, done?: string) {
+    setBusyId(id); setMsg(null);
+    try { await fn(); if (done) setMsg({ id, key: done }); await load(); }
+    catch { setMsg({ id, key: 'error', error: true }); } finally { setBusyId(null); }
+  }
+
   return (
     <>
       <FlatList
@@ -53,7 +53,7 @@ export default function Bookings() {
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} />}
         ListHeaderComponent={<View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}><SupportLinks /></View>}
         ListEmptyComponent={loading ? undefined : <Empty illustration="empty" text={t('no_bookings')} />}
-        contentContainerStyle={{ padding: 12, gap: 12 }}
+        contentContainerStyle={{ padding: 20, gap: 16 }}
         renderItem={({ item: b }) => {
           const s = SKILLS.find((x) => x.code === b.skill);
           const tint = s?.tint ?? colors.primary;
@@ -133,6 +133,6 @@ export default function Bookings() {
 }
 
 const styles = StyleSheet.create({
-  otpBox: { backgroundColor: colors.card, borderRadius: 16, padding: 12, marginTop: 8 },
-  otp: { fontSize: 48, fontWeight: '800', letterSpacing: 12, textAlign: 'center', color: colors.primary },
+  otpBox: { backgroundColor: colors.card, borderRadius: 12, padding: 16, marginTop: 8 },
+  otp: { fontSize: 40, fontWeight: '700', letterSpacing: 12, textAlign: 'center', color: colors.text },
 });

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Keyboard, NativeSyntheticEvent, ScrollView, StyleSheet, View } from 'react-native';
 import { Checkbox, Chip, FAB, HelperText, IconButton, List, Searchbar, Surface, Text, TextInput } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
@@ -33,20 +33,51 @@ export default function AddressPicker() {
   const [landmark, setLandmark] = useState('');
   const [isDefault, setIsDefault] = useState(false);
   const [first, setFirst] = useState(false);
-  const [locBusy, setLocBusy] = useState(false);
+  // Starts busy: the screen locates the user silently on mount.
+  const [locBusy, setLocBusy] = useState(true);
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const revAbort = useRef<AbortController | null>(null);
 
-  useEffect(() => {
-    getAddresses().then((a) => { if (a.length === 0) { setFirst(true); setIsDefault(true); } }).catch(() => {});
-    myLocation(true);
+  const goTo = useCallback((lat: number, lng: number) => {
+    cam.current?.easeTo({ center: [lng, lat], zoom: ZOOM, duration: 400 });
   }, []);
+
+  /** Moves the camera to the device location; resolves to an error key or null. */
+  const locate = useCallback(async (): Promise<string | null> => {
+    try {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      if (status !== 'granted') return 'loc_denied';
+      const p = await Location.getCurrentPositionAsync({});
+      goTo(p.coords.latitude, p.coords.longitude);
+      return null;
+    } catch {
+      return 'loc_error';
+    }
+  }, [goTo]);
+
+  async function myLocation() {
+    setLocBusy(true);
+    const e = await locate();
+    if (e) setErr(e);
+    setLocBusy(false);
+  }
+
+  useEffect(() => {
+    let live = true;
+    getAddresses().then((a) => { if (live && a.length === 0) { setFirst(true); setIsDefault(true); } }).catch(() => {});
+    // Silent on mount: errors only surface when the user taps the button.
+    locate().then(() => { if (live) setLocBusy(false); });
+    return () => { live = false; };
+  }, [locate]);
+
+  // Short queries never show results, so stale results need no clearing in the effect.
+  const shownResults = q.trim().length < 3 ? null : results;
 
   // debounced Photon search
   useEffect(() => {
     const text = q.trim();
-    if (text.length < 3) { setResults(null); return; }
+    if (text.length < 3) return;
     const ac = new AbortController();
     const h = setTimeout(() => {
       searchPlaces(text, center, ac.signal).then(setResults).catch(() => {});
@@ -55,24 +86,6 @@ export default function AddressPicker() {
     // center only biases results; don't re-search on every pan
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q]);
-
-  function goTo(lat: number, lng: number) {
-    cam.current?.easeTo({ center: [lng, lat], zoom: ZOOM, duration: 400 });
-  }
-
-  async function myLocation(silent = false) {
-    setLocBusy(true);
-    try {
-      const { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') { if (!silent) setErr('loc_denied'); return; }
-      const p = await Location.getCurrentPositionAsync({});
-      goTo(p.coords.latitude, p.coords.longitude);
-    } catch {
-      if (!silent) setErr('loc_error');
-    } finally {
-      setLocBusy(false);
-    }
-  }
 
   async function onRegion(e: NativeSyntheticEvent<ViewStateChangeEvent>) {
     const [lng, lat] = e.nativeEvent.center;
@@ -136,13 +149,13 @@ export default function AddressPicker() {
             <IconButton icon="arrow-left" mode="contained" containerColor={colors.surface} iconColor={colors.text}
               accessibilityLabel={t('back')} onPress={() => router.back()} />
             <Searchbar style={styles.search} placeholder={t('addr_search')} value={q} onChangeText={setQ}
-              inputStyle={{ fontSize: 18 }} elevation={0} />
+              inputStyle={{ fontSize: 16 }} elevation={0} />
           </View>
-          {results && (
+          {shownResults && (
             <Surface elevation={0} style={styles.results}>
-              {results.length === 0
+              {shownResults.length === 0
                 ? <List.Item title={t('addr_no_results')} left={(p) => <List.Icon {...p} icon="map-search-outline" />} />
-                : results.map((r, i) => (
+                : shownResults.map((r, i) => (
                   <List.Item key={i} title={r.title} description={r.line} titleNumberOfLines={1} descriptionNumberOfLines={1}
                     left={(p) => <List.Icon {...p} icon="map-marker-outline" />} onPress={() => pick(r)} />
                 ))}
@@ -164,7 +177,7 @@ export default function AddressPicker() {
           <View style={styles.chips}>
             {KINDS.map((k) => (
               <Chip key={k.kind} icon={k.icon} selected={kind === k.kind} showSelectedOverlay mode="outlined"
-                style={kind === k.kind ? styles.chipOn : undefined} textStyle={{ fontSize: 18 }}
+                style={kind === k.kind ? styles.chipOn : undefined} textStyle={{ fontSize: 16 }}
                 onPress={() => setKind(k.kind)}>{t(k.key)}</Chip>
             ))}
           </View>

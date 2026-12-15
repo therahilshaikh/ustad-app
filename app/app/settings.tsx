@@ -9,15 +9,18 @@ import { colors } from '../src/theme';
 import { PRIVACY_URL, TERMS_URL } from '../src/screens/presets';
 
 
-export default function SettingsScreen() {
+/** `embedded` renders as a workspace Account tab: no back arrow, tab bar owns the bottom inset. */
+export default function SettingsScreen({ embedded = false }: { embedded?: boolean }) {
   const { t, lang, setLang } = useI18n();
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }}>
-      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8 }}>
-        <IconButton icon="arrow-left" size={28} accessibilityLabel={t('back')} onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} />
+    <SafeAreaView edges={embedded ? ['top'] : undefined} style={{ flex: 1, backgroundColor: colors.background }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: embedded ? 20 : 8, minHeight: 56 }}>
+        {embedded ? null : <IconButton icon="arrow-left" size={28} accessibilityLabel={t('back')} onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} />}
         <Text variant="headlineSmall">{t('settings_title')}</Text>
       </View>
       <ScrollView contentContainerStyle={{ padding: 8 }}>
+        <List.Item title={t('ws_switch')} left={(p) => <List.Icon {...p} icon="swap-horizontal" />}
+          onPress={() => router.push('/onboarding')} />
         <List.Item title={t('language')} description={t('lang_toggle')} left={(p) => <List.Icon {...p} icon="translate" />}
           onPress={() => setLang(lang === 'hi' ? 'en' : 'hi')} />
         <List.Item title={t('privacy')} left={(p) => <List.Icon {...p} icon="shield-account-outline" />}

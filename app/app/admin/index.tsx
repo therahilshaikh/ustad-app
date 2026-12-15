@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { FlatList, RefreshControl, View } from 'react-native';
-import { Avatar, Button, Card, HelperText, SegmentedButtons, Text, TextInput } from 'react-native-paper';
+import { Avatar, Button, Card, HelperText, Text, TextInput } from 'react-native-paper';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFocusEffect } from 'expo-router';
 import {
   adminListLabour, adminSetLabourStatus, adminListBookings, getRates, adminSetRate, adminListFlagged, adminSetFlag,
@@ -8,11 +9,25 @@ import {
 } from '../../src/lib/api';
 import { t, useLang } from '../../src/lib/i18n';
 import { SKILLS } from '../../src/lib/skills';
-import { StatusChip, Empty, IconLine, Stars } from '../../src/components';
+import { StatusChip, Empty, IconLine, Stars, ListRow, Panel, RowDivider, Section, Notice } from '../../src/components';
+import type { IconName } from '../../src/lib/skills';
 import { hm } from '../../src/screens/presets';
-import { colors } from '../../src/theme';
+import { colors, space } from '../../src/theme';
 
 type Tab = 'pending' | 'all' | 'bookings' | 'rates' | 'flagged' | 'reports' | 'settings';
+// Daily work up top; configuration and moderation behind "More" instead of seven segmented buttons.
+const PRIMARY: { tab: Tab; label: string; icon: IconName }[] = [
+  { tab: 'pending', label: 'admin_review', icon: 'account-clock-outline' },
+  { tab: 'bookings', label: 'tab_bookings', icon: 'clipboard-list-outline' },
+  { tab: 'all', label: 'tab_all', icon: 'account-group-outline' },
+];
+const MORE: { tab: Tab; label: string; icon: IconName }[] = [
+  { tab: 'flagged', label: 'tab_flagged', icon: 'flag-outline' },
+  { tab: 'reports', label: 'tab_reports', icon: 'alert-octagon-outline' },
+  { tab: 'rates', label: 'tab_rates', icon: 'cash' },
+  { tab: 'settings', label: 'tab_settings', icon: 'cog-outline' },
+];
+const LABELS = Object.fromEntries([...PRIMARY, ...MORE].map((x) => [x.tab, x.label])) as Record<Tab, string>;
 const SETTING_KEYS = [
   { key: 'support_phone', label: 'support_phone', icon: 'phone' },
   { key: 'support_whatsapp', label: 'support_whatsapp_no', icon: 'whatsapp' },
@@ -27,7 +42,9 @@ function skillText(codes: string[] | null | undefined) {
 
 export default function Admin() {
   useLang();
-  const [tab, setTab] = useState<Tab>('pending');
+  const [tab, setTab] = useState<Tab | null>(null);
+  const [pendingCount, setPendingCount] = useState<number | null>(null);
+  const [loadErr, setLoadErr] = useState(false);
   const [rows, setRows] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -36,9 +53,11 @@ export default function Admin() {
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [setMsg, setSetMsg] = useState<string | null>(null);
 
-  const load = useCallback(async (which: Tab) => {
+  const load = useCallback(async (which: Tab | null) => {
     setLoading(true);
+    setLoadErr(false);
     try {
+      if (which === null) { setPendingCount(((await adminListLabour('pending')) as any[] ?? []).length); return; }
       if (which === 'settings') { setSettings(await getSettings()); setRows([]); return; }
       const r = which === 'bookings' ? await adminListBookings()
         : which === 'rates' ? await getRates()
@@ -46,6 +65,8 @@ export default function Admin() {
         : which === 'reports' ? await adminListReports()
         : await adminListLabour(which === 'pending' ? 'pending' : undefined);
       setRows((r as any[]) ?? []);
+    } catch {
+      setLoadErr(true);
     } finally {
       setLoading(false);
     }
@@ -179,31 +200,59 @@ export default function Admin() {
     );
   }
 
+  function open(next: Tab | null) { setRows([]); setTab(next); }
+
+  if (tab === null) {
+    return (
+      <SafeAreaView edges={[]} style={{ flex: 1, backgroundColor: colors.background }}>
+        <FlatList
+          data={[]}
+          refreshControl={<RefreshControl refreshing={loading} onRefresh={() => load(null)} />}
+          contentContainerStyle={{ paddingHorizontal: space.screen, paddingVertical: space.m, gap: space.l }}
+          ListHeaderComponent={(
+            <View style={{ gap: space.l }}>
+              {loadErr && <Notice tone="error" text={t('error')} />}
+              <Section>
+                <Panel>
+                  {PRIMARY.map((x, i) => (
+                    <View key={x.tab}>
+                      {i > 0 && <RowDivider />}
+                      <ListRow icon={x.icon} title={t(x.label)} onPress={() => open(x.tab)}
+                        value={x.tab === 'pending' && pendingCount != null ? `${pendingCount} ${t('waiting_count')}` : undefined} />
+                    </View>
+                  ))}
+                </Panel>
+              </Section>
+              <Section title={t('admin_more')}>
+                <Panel>
+                  {MORE.map((x, i) => (
+                    <View key={x.tab}>
+                      {i > 0 && <RowDivider />}
+                      <ListRow icon={x.icon} title={t(x.label)} onPress={() => open(x.tab)} />
+                    </View>
+                  ))}
+                </Panel>
+              </Section>
+            </View>
+          )}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  const back = (
+    <View style={{ paddingHorizontal: space.screen, paddingTop: space.s }}>
+      <ListRow icon="arrow-left" title={t('admin_back')} chevron={false} onPress={() => open(null)} />
+      <Text variant="headlineMedium" accessibilityRole="header">{t(LABELS[tab])}</Text>
+    </View>
+  );
+
   return (
-    <View style={{ flex: 1 }}>
-      <SegmentedButtons
-        style={{ margin: 12 }}
-        value={tab}
-        onValueChange={(v) => { setRows([]); setTab(v as Tab); }}
-        buttons={[
-          { value: 'pending', label: t('tab_pending'), icon: 'clock-outline' },
-          { value: 'all', label: t('tab_all'), icon: 'account-group' },
-          { value: 'bookings', label: t('tab_bookings'), icon: 'clipboard-list-outline' },
-          { value: 'rates', label: t('tab_rates'), icon: 'cash' },
-        ]}
-      />
-      <SegmentedButtons
-        style={{ marginHorizontal: 12, marginBottom: 4 }}
-        value={tab}
-        onValueChange={(v) => { setRows([]); setTab(v as Tab); }}
-        buttons={[
-          { value: 'flagged', label: t('tab_flagged'), icon: 'flag-outline' },
-          { value: 'reports', label: t('tab_reports'), icon: 'alert-octagon-outline' },
-          { value: 'settings', label: t('tab_settings'), icon: 'cog-outline' },
-        ]}
-      />
+    <SafeAreaView edges={[]} style={{ flex: 1, backgroundColor: colors.background }}>
+      {back}
+      {loadErr && <View style={{ paddingHorizontal: space.screen, paddingTop: space.s }}><Notice tone="error" text={t('error')} /></View>}
       {tab === 'settings' ? (
-        <View style={{ padding: 12, gap: 12 }}>
+        <View style={{ padding: space.screen, gap: space.m }}>
           {SETTING_KEYS.map((k) => (
             <View key={k.key} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <TextInput mode="outlined" keyboardType="phone-pad" style={{ flex: 1 }} label={t(k.label)}
@@ -221,11 +270,11 @@ export default function Admin() {
         keyExtractor={(r) => String(tab === 'bookings' || tab === 'reports' ? r.id : tab === 'rates' ? r.skill : r.user_id)}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={() => load(tab)} />}
         ListEmptyComponent={loading ? undefined : <Empty illustration="empty" text={t('nothing_here')} />}
-        contentContainerStyle={{ padding: 12, gap: 12 }}
+        contentContainerStyle={{ paddingHorizontal: space.screen, paddingVertical: space.m, gap: space.m }}
         renderItem={({ item }) => (tab === 'bookings' ? bookingCard(item) : tab === 'rates' ? rateCard(item)
           : tab === 'reports' ? reportCard(item) : labourCard(item))}
       />
       )}
-    </View>
+    </SafeAreaView>
   );
 }

@@ -14,11 +14,13 @@ drop table if exists saved_addresses cascade;
 drop table if exists labour_slots    cascade;
 drop table if exists labour_profiles cascade;
 drop table if exists skill_rates     cascade;
+drop table if exists admin_grants    cascade;
 drop table if exists profiles        cascade;
 
 -- RPCs
 drop function if exists ensure_profile           cascade;
-drop function if exists set_my_role              cascade;
+drop function if exists set_my_role              cascade;  -- v2 only
+drop function if exists my_workspaces            cascade;
 drop function if exists set_my_radius            cascade;
 drop function if exists register_labour          cascade;
 drop function if exists set_my_slots             cascade;

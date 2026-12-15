@@ -1,25 +1,26 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Linking, StyleSheet, View } from 'react-native';
-import { Chip, HelperText, IconButton, Surface, Text, TextInput } from 'react-native-paper';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Linking, View } from 'react-native';
+import { Chip, IconButton, Text, TextInput } from 'react-native-paper';
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { Camera, CameraRef, GeoJSONSource, Layer, Map, Marker } from '@maplibre/maplibre-react-native';
-import BottomSheet, { BottomSheetFooter, BottomSheetFooterProps, BottomSheetScrollView } from '@gorhom/bottom-sheet';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { Camera, GeoJSONSource, Layer, Map, Marker } from '@maplibre/maplibre-react-native';
 import {
   Booking, SavedAddress, cancelBooking, createBooking, deleteAddress, getAddresses, getBooking, getMe, getMyBookings, getRates,
   regenOtp, reportIssue, reportNoShow, retryBooking, setMyRadius,
 } from '../../src/lib/api';
 import { t, useLang } from '../../src/lib/i18n';
-import { lastSaved, MAP_STYLE, PUNE } from '../../src/lib/geo';
+import { lastSaved, MAP_STYLE } from '../../src/lib/geo';
 import { DEPARTMENTS, SKILLS } from '../../src/lib/skills';
-import { IconCard, BigButton, IconLine, RadiusPicker, Stars, StatusChip, CancelSheet, ReportSheet, SupportLinks, nextRadius } from '../../src/components';
+import {
+  BigButton, KeyFact, ListRow, Notice, Panel, RadiusPicker, RowDivider, Screen, Section, Stars, StatusChip,
+  CancelSheet, ReportSheet, SupportLinks, nextRadius,
+} from '../../src/components';
 import { SHIFTS, hm, shiftHours, ymd } from '../../src/screens/presets';
 import { headerRight } from '../../src/screens/Header';
-import { colors, radius as R } from '../../src/theme';
+import { colors, radius as R, space } from '../../src/theme';
 
-type Step = 'addr' | 'dept' | 'skill' | 'date' | 'shift' | 'now' | 'radius' | 'confirm' | 'trip';
-const BACK: Partial<Record<Step, Step>> = { dept: 'addr', skill: 'dept', date: 'skill', shift: 'date', now: 'date', radius: 'shift', confirm: 'radius' };
+type Mode = 'form' | 'review' | 'trip';
 const INSTANT_HOURS = [2, 4, 8];
 const NO_SHOW_AFTER_MS = 15 * 60 * 1000;
 type Win = { key: string; icon: string; start: string; end: string };
@@ -57,30 +58,51 @@ function nextDays(n: number) {
   return Array.from({ length: n }, (_, i) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + i));
 }
 
+/** Small, non-interactive map for checking a place. Never a screen background. */
+function PlaceMap({ lat, lng, radiusKm }: { lat: number; lng: number; radiusKm?: number }) {
+  const zoom = radiusKm ? Math.max(10, 14.5 - Math.log2(Math.max(1, radiusKm))) : 14.5;
+  return (
+    <View style={{ height: 160, borderRadius: R, overflow: 'hidden', backgroundColor: colors.card }}
+      accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <Map style={{ flex: 1 }} mapStyle={MAP_STYLE} logo={false} compass={false} attribution
+        dragPan={false} touchZoom={false} touchRotate={false} doubleTapZoom={false} touchPitch={false}>
+        <Camera initialViewState={{ center: [lng, lat], zoom }} />
+        {radiusKm ? (
+          <GeoJSONSource id="radius" data={circle(lat, lng, radiusKm * 1000)}>
+            <Layer id="radius-fill" type="fill" paint={{ 'fill-color': 'rgba(0,0,0,0.06)' }} />
+            <Layer id="radius-line" type="line" paint={{ 'line-color': colors.primary, 'line-width': 1.5 }} />
+          </GeoJSONSource>
+        ) : null}
+        <Marker lngLat={[lng, lat]} anchor="bottom">
+          <MaterialCommunityIcons name="map-marker" size={36} color={colors.text} />
+        </Marker>
+      </Map>
+    </View>
+  );
+}
+
 export default function Book() {
   useLang();
-  const insets = useSafeAreaInsets();
-  const cam = useRef<CameraRef>(null);
-  const sheet = useRef<BottomSheet>(null);
-  const snapPoints = useMemo(() => ['45%', '90%'], []);
-
-  const [step, setStep] = useState<Step>('addr');
+  const [mode, setMode] = useState<Mode>('form');
   const [addresses, setAddresses] = useState<SavedAddress[] | null>(null);
   const [addr, setAddr] = useState<SavedAddress | null>(null);
+  const [pickAddr, setPickAddr] = useState(false);
   const [dept, setDept] = useState<string | null>(null);
   const [skill, setSkill] = useState<string | null>(null);
   const [date, setDate] = useState<string | null>(null);
   const [shift, setShift] = useState<number | null>(null);
+  const [instant, setInstant] = useState<number | null>(null);
+  const [now, setNow] = useState(false);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<Booking | null>(null);
   const [radius, setRadius] = useState(5);
+  const [editRadius, setEditRadius] = useState(false);
   const [rates, setRates] = useState<Record<string, number>>({});
   const [retrying, setRetrying] = useState(false);
   const [cancelOpen, setCancelOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
-  const [instant, setInstant] = useState<number | null>(null);
   const [preferred, setPreferred] = useState<{ id: string; name: string | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<string | null>(null);
@@ -89,10 +111,10 @@ export default function Book() {
   useEffect(() => {
     getMe().then((m) => { if (m.profile.default_radius_km) setRadius(m.profile.default_radius_km); }).catch(() => {});
     getRates().then((r) => setRates(Object.fromEntries(r.map((x) => [x.skill, x.hourly_rate])))).catch(() => {});
-    // resume an in-flight booking like a live trip
+    // resume an in-flight booking
     getMyBookings().then((b) => {
       const live = b.find((x) => ACTIVE.includes(x.status));
-      if (live) { setResult(live); setStep('trip'); }
+      if (live) { setResult(live); setMode('trip'); }
     }).catch(() => {});
   }, []);
 
@@ -102,8 +124,9 @@ export default function Book() {
       setAddresses(a);
       setAddr((cur) => {
         const saved = lastSaved.id != null ? a.find((x) => x.id === lastSaved.id) : undefined;
-        if (saved) { lastSaved.id = null; setStep((s) => (s === 'addr' ? 'dept' : s)); return saved; }
-        return cur && a.some((x) => x.id === cur.id) ? cur : a[0] ?? null;
+        if (saved) { lastSaved.id = null; setPickAddr(false); return saved; }
+        if (cur && cur.id < 0) return cur; // rebook snapshot of a deleted address
+        return cur && a.some((x) => x.id === cur.id) ? a.find((x) => x.id === cur.id)! : a.find((x) => x.is_default) ?? a[0] ?? null;
       });
     } catch {
       setAddresses((cur) => cur ?? []);
@@ -115,7 +138,7 @@ export default function Book() {
   useEffect(() => {
     const id = Number(params.booking);
     if (!id) return;
-    getBooking(id).then((b) => { if (b) { setResult(b); setStep('trip'); } }).catch(() => {});
+    getBooking(id).then((b) => { if (b) { setResult(b); setMode('trip'); } }).catch(() => {});
   }, [params.booking]);
 
   // "Isi worker ko phir bulao": prefill skill + address, ask the same worker first
@@ -127,7 +150,7 @@ export default function Book() {
     getBooking(id).then((b) => {
       if (!b) return;
       const sk = SKILLS.find((x) => x.code === b.skill);
-      setDept(sk?.dept ?? null); setSkill(b.skill); setDate(null); setShift(null); setInstant(null); setNote('');
+      setDept(sk?.dept ?? null); setSkill(b.skill); setDate(null); setShift(null); setInstant(null); setNow(false); setNote('');
       setResult(null); setErr(null); setInfo(null);
       setPreferred(b.labour_id ? { id: b.labour_id, name: b.labour_name ?? null } : null);
       const saved = addresses.find((a) => a.id === b.address_id);
@@ -135,69 +158,59 @@ export default function Book() {
         id: -1, user_id: b.user_id, label: t('address'), kind: 'other', address_line: b.address ?? '',
         landmark: null, lat: b.lat, lng: b.lng, is_default: false, created_at: b.created_at,
       });
-      setStep('date');
-      sheet.current?.snapToIndex(0);
+      setMode('form');
     }).catch(() => {});
   }, [params.rebook, addresses]);
-
-  // centre map on the chosen address (or booking location while on a trip)
-  const focus = step === 'trip' && result ? { lat: result.lat, lng: result.lng } : addr ? { lat: addr.lat, lng: addr.lng } : null;
-  useEffect(() => {
-    if (!focus) return;
-    cam.current?.easeTo({ center: [focus.lng, focus.lat - 0.004], zoom: 14.5, duration: 500 });
-  }, [focus?.lat, focus?.lng]);
 
   // live status while the booking is in progress
   const refresh = useCallback(async (id: number) => {
     const b = (await getMyBookings()).find((x) => x.id === id);
     if (b) setResult(b);
   }, []);
+  const tripId = mode === 'trip' ? result?.id : undefined;
+  const tripActive = !!result && ACTIVE.includes(result.status);
   useEffect(() => {
-    if (step !== 'trip' || !result) return;
-    refresh(result.id).catch(() => {});
-    if (!ACTIVE.includes(result.status)) return;
-    const h = setInterval(() => refresh(result.id).catch(() => {}), 10000);
-    return () => clearInterval(h);
-  }, [step, result?.id, result?.status, refresh]);
+    if (tripId == null) return;
+    let live = true;
+    const tick = () => getMyBookings()
+      .then((list) => { const b = list.find((x) => x.id === tripId); if (live && b) setResult(b); })
+      .catch(() => {});
+    tick();
+    const h = tripActive ? setInterval(tick, 10000) : undefined;
+    return () => { live = false; if (h) clearInterval(h); };
+  }, [tripId, tripActive]);
 
-  const skillObj = SKILLS.find((s) => s.code === skill);
   const days = nextDays(7);
-  const prev = step === 'radius' && instant != null ? 'now' : BACK[step];
   const win: Win | null = instant != null ? instantWin(instant) : shift != null ? SHIFTS[shift] : null;
+  const workDate = instant != null ? instantWin(instant).date : date;
   const hours = instant != null ? instant : win ? shiftHours(win.start, win.end) : 0;
   const rate = skill ? rates[skill] : undefined;
   const est = rate ? rate * hours : null;
   const wider = result?.status === 'no_match' ? nextRadius(Number(result.radius_km ?? radius)) : null;
-
-  function go(s: Step) {
-    setErr(null);
-    setStep(s);
-  }
+  const ready = !!addr && !!skill && !!win && !!workDate && radius >= 1 && radius <= 50;
 
   function reset() {
-    setDept(null); setSkill(null); setDate(null); setShift(null); setInstant(null); setNote(''); setResult(null); setErr(null);
-    setPreferred(null); setInfo(null);
-    setStep(addr ? 'dept' : 'addr');
+    setDept(null); setSkill(null); setDate(null); setShift(null); setInstant(null); setNow(false); setNote('');
+    setResult(null); setErr(null); setPreferred(null); setInfo(null);
+    setMode('form');
   }
 
   async function confirm() {
-    if (!skill || !win || !addr) return;
-    const workDate = instant != null ? instantWin(instant).date : date;
-    if (!workDate) return;
+    if (!skill || !win || !addr || !workDate) return;
     setSaving(true);
     setErr(null);
     try {
       const s = instant != null ? instantWin(instant) : win;
       setMyRadius(radius).catch(() => {});
       const b = await createBooking({
-        skill, work_date: workDate, start: s.start, end: s.end,
+        skill, work_date: instant != null ? instantWin(instant).date : workDate, start: s.start, end: s.end,
         lat: addr.lat, lng: addr.lng, address: addr.address_line, note: note.trim() || null,
         radius_km: radius, address_id: addr.id > 0 ? addr.id : null, preferred_labour: preferred?.id ?? null,
       });
       setResult(b);
-      setStep('trip');
-      sheet.current?.snapToIndex(0);
+      setMode('trip');
     } catch {
+      // Not retried automatically: the booking may exist. Bookings screen shows the truth.
       setErr('save_error');
     } finally {
       setSaving(false);
@@ -220,7 +233,6 @@ export default function Book() {
     }
   }
 
-  // run a trip action, keep the sheet in sync
   async function tripAct(fn: () => Promise<Booking | void>, done?: string) {
     if (!result) return;
     setBusy(true); setErr(null); setInfo(null);
@@ -243,258 +255,241 @@ export default function Book() {
     return `${t('wd_' + d.getDay())} ${d.getDate()}`;
   }
 
-  const title: Record<Step, string> = {
-    addr: t('where_need'), dept: t('which_work'), skill: t('which_worker'), date: t('which_day'), shift: t('which_time'), now: t('instant_sub'),
-    radius: t('how_far'), confirm: skill ? t(skill) : '', trip: result ? t('trip_' + result.status) : '',
-  };
-  if (result?.status === 'no_match') title.trip = t('no_match');
-  if (result && ['done', 'cancelled'].includes(result.status)) title.trip = t(result.status === 'done' ? 'bDone' : 'bCancelled');
+  const chip = (selected: boolean) => ({
+    style: { backgroundColor: selected ? colors.primary : colors.card, minHeight: 48, justifyContent: 'center' as const },
+    textStyle: { color: selected ? colors.onPrimary : colors.text, fontSize: 16 },
+    selected, showSelectedCheck: false, accessibilityState: { selected },
+  });
 
-  // sticky primary action at the bottom of the sheet
-  const footer: { label: string; icon: string; onPress: () => void; loading?: boolean; disabled?: boolean } | null =
-    step === 'addr' ? { label: t('new_address'), icon: 'plus', onPress: () => router.push('/user/address') }
-    : step === 'radius' ? { label: t('next'), icon: 'arrow-right', onPress: () => go('confirm'), disabled: !(radius >= 1 && radius <= 50) }
-    : step === 'confirm' ? { label: t('book_now'), icon: 'check', onPress: confirm, loading: saving }
-    : step === 'trip' && wider ? { label: `${t('search_farther')} (${wider} km)`, icon: 'map-marker-radius', onPress: retryWider, loading: retrying }
-    : step === 'trip' && result && !ACTIVE.includes(result.status) ? { label: t('new_booking'), icon: 'plus', onPress: reset }
-    : null;
-
-  const renderFooter = (p: BottomSheetFooterProps) =>
-    footer && (
-      <BottomSheetFooter {...p} bottomInset={0}>
-        <View style={[styles.footer, { paddingBottom: insets.bottom + 8 }]}>
-          <BigButton icon={footer.icon} loading={footer.loading} disabled={footer.disabled} onPress={footer.onPress}>{footer.label}</BigButton>
-        </View>
-      </BottomSheetFooter>
-    );
-
-  return (
-    <View style={{ flex: 1, backgroundColor: colors.background }}>
-      <Map style={StyleSheet.absoluteFill} mapStyle={MAP_STYLE} attribution
-        attributionPosition={{ top: insets.top + 8, left: 8 }} logo={false} compass={false}>
-        <Camera ref={cam} initialViewState={{ center: [PUNE.lng, PUNE.lat], zoom: 13 }} />
-        {focus && (step === 'radius' || step === 'confirm') && (
-          <GeoJSONSource id="radius" data={circle(focus.lat, focus.lng, radius * 1000)}>
-            <Layer id="radius-fill" type="fill" paint={{ 'fill-color': 'rgba(17,17,17,0.06)' }} />
-            <Layer id="radius-line" type="line" paint={{ 'line-color': colors.primary, 'line-width': 1.5 }} />
-          </GeoJSONSource>
-        )}
-        {focus && (
-          <Marker lngLat={[focus.lng, focus.lat]} anchor="bottom">
-            <MaterialCommunityIcons name="map-marker" size={44} color={colors.accent} />
-          </Marker>
-        )}
-      </Map>
-
-      <View style={[styles.topBar, { top: insets.top + 8 }]}>
-        <Surface elevation={0} style={styles.pill}>
-          <IconButton icon="clipboard-list-outline" accessibilityLabel={t('my_bookings')} onPress={() => router.push('/user/bookings')} />
-          {headerRight()}
-        </Surface>
-      </View>
-
-      <BottomSheet
-        ref={sheet}
-        index={0}
-        snapPoints={snapPoints}
-        enableDynamicSizing={false}
-        footerComponent={renderFooter}
-        backgroundStyle={styles.sheetBg}
-        handleIndicatorStyle={{ backgroundColor: colors.border, width: 44 }}
-        keyboardBehavior="interactive"
-      >
-        <View style={styles.head}>
-          {prev ? (
-            <IconButton icon="arrow-left" size={28} style={styles.back} accessibilityLabel={t('back')} onPress={() => go(prev)} />
-          ) : <View style={{ width: 8 }} />}
-          <Text variant="headlineSmall" style={{ flex: 1 }} numberOfLines={1}>{title[step]}</Text>
-        </View>
-
-        <BottomSheetScrollView contentContainerStyle={[styles.body, { paddingBottom: footer ? 120 + insets.bottom : 24 + insets.bottom }]}
-          keyboardShouldPersistTaps="handled">
-          {step === 'addr' && (
-            <>
-              {addresses?.length === 0 && <Text variant="bodyLarge" style={{ color: colors.muted }}>{t('addr_empty')}</Text>}
-              {addresses?.map((a) => (
-                <IconCard key={a.id} size="small" icon={(KIND_ICON[a.kind] ?? 'map-marker-outline') as any} tint={colors.primary}
-                  title={a.label} subtitle={[a.landmark, a.address_line].filter(Boolean).join(', ')} selected={addr?.id === a.id}
-                  onPress={() => { setAddr(a); go('dept'); }}
-                  right={
-                    <View style={{ alignItems: 'flex-end' }}>
-                      {a.is_default && <Text variant="labelMedium" style={{ color: colors.accent }}>{t('addr_default_tag')}</Text>}
-                      <IconButton icon="delete-outline" size={22} accessibilityLabel={t('addr_delete')} onPress={() => removeAddress(a)} />
-                    </View>
-                  } />
-              ))}
-            </>
-          )}
-
-          {step === 'dept' && DEPARTMENTS.map((d) => (
-            <IconCard key={d.code} icon={d.icon} tint={d.tint} title={t('dept_' + d.code)} onPress={() => { setDept(d.code); go('skill'); }} />
-          ))}
-
-          {step === 'skill' && SKILLS.filter((s) => s.dept === dept).map((s) => (
-            <IconCard key={s.code} icon={s.icon} tint={s.tint} title={t(s.code)} onPress={() => { setSkill(s.code); go('date'); }} />
-          ))}
-
-          {step === 'date' && (
-            <IconCard size="small" icon="lightning-bolt" tint={colors.accent} title={t('instant')} subtitle={t('instant_sub')}
-              onPress={() => go('now')} />
-          )}
-          {step === 'date' && (
-            <View style={styles.chips}>
-              {days.map((d, i) => (
-                <Chip key={i} mode="outlined" icon={i === 0 ? 'calendar-today' : 'calendar-blank-outline'} style={styles.chip} textStyle={styles.chipText}
-                  onPress={() => { setInstant(null); setDate(ymd(d)); go('shift'); }}>{dayLabel(d, i)}</Chip>
-              ))}
-            </View>
-          )}
-
-          {step === 'shift' && SHIFTS.map((s, i) => (
-            <IconCard key={s.key} icon={s.icon} title={t(s.key)} subtitle={`${s.start}-${s.end}`} onPress={() => { setShift(i); go('radius'); }} />
-          ))}
-
-          {step === 'now' && (
-            <View style={styles.chips}>
-              {INSTANT_HOURS.map((h) => (
-                <Chip key={h} mode="outlined" icon="clock-fast" style={styles.chip} textStyle={styles.chipText}
-                  onPress={() => { setShift(null); setInstant(h); go('radius'); }}>{`${h} ${t('hours')}`}</Chip>
-              ))}
-            </View>
-          )}
-
-          {step === 'radius' && <RadiusPicker value={radius} onChange={setRadius} />}
-
-          {step === 'confirm' && win != null && (
-            <>
-              <View style={styles.row}>
-                <View style={[styles.badge, { backgroundColor: (skillObj?.tint ?? colors.primary) + '22' }]}>
-                  <MaterialCommunityIcons name={skillObj?.icon ?? 'tools'} size={36} color={skillObj?.tint ?? colors.primary} />
-                </View>
-                <View style={{ flex: 1, gap: 2 }}>
-                  <IconLine icon="calendar-month-outline" variant="titleMedium">{(instant != null ? instantWin(instant).date : date) ?? ''}</IconLine>
-                  <IconLine icon={win.icon as any} variant="titleMedium">
-                    {`${t(win.key)} (${win.start}-${win.end})`}
-                  </IconLine>
-                </View>
-              </View>
-              {!!addr && <IconLine icon={(KIND_ICON[addr.kind] ?? 'map-marker-outline') as any}>{`${addr.label}: ${addr.address_line}`}</IconLine>}
-              <IconLine icon="map-marker-radius">{`${radius} km ${t('tak')}`}</IconLine>
-              {!!preferred && (
-                <IconLine icon="account-heart-outline">{`${preferred.name ?? ''}  ${t('rebook_note')}`.trim()}</IconLine>
-              )}
-              <View style={styles.box}>
-                <Text variant="headlineMedium">{est != null ? `Rs ${est}` : '-'}</Text>
-                {rate != null && <Text style={{ color: colors.muted }}>{`Rs ${rate} x ${hours} ${t('hours')}`}</Text>}
-                <IconLine icon="hand-coin-outline">{t('pay_cash')}</IconLine>
-              </View>
-              <TextInput mode="outlined" label={t('note')} left={<TextInput.Icon icon="note-text-outline" />} value={note} onChangeText={setNote} maxLength={200} />
-            </>
-          )}
-
-          {step === 'trip' && result && (
-            <>
-              <StatusChip status={result.status} />
-              {result.status === 'no_match' && <Text variant="bodyLarge" style={{ color: colors.muted }}>{t('no_match_sub')}</Text>}
-              {!!result.labour_name && (
-                <View style={styles.row}>
-                  <View style={styles.avatar}>
-                    <MaterialCommunityIcons name="account-hard-hat" size={32} color={colors.text} />
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text variant="titleLarge">{result.labour_name}</Text>
-                    <Stars value={result.labour_rating} />
-                    {result.distance_km != null && (
-                      <Text style={{ color: colors.muted }}>{`${Number(result.distance_km).toFixed(1)} km`}</Text>
-                    )}
-                  </View>
-                  {['accepted', 'started'].includes(result.status) && !!result.labour_phone && (
-                    <IconButton icon="phone" mode="contained" size={28} containerColor={colors.primary} iconColor={colors.onPrimary}
-                      accessibilityLabel={t('call')} onPress={() => Linking.openURL(`tel:${result.labour_phone}`)} />
-                  )}
-                </View>
-              )}
-              {!!result.start_otp && ['assigned', 'accepted'].includes(result.status) && (
-                <View style={styles.box}>
-                  <Text style={{ color: colors.muted }}>{t('otp_tell')}</Text>
-                  <Text style={styles.otp}>{result.start_otp}</Text>
-                  {Number(result.otp_attempts ?? 0) >= 5 && (
-                    <>
-                      <Text style={{ color: colors.rejected }}>{t('otp_locked')}</Text>
-                      <Chip mode="outlined" icon="lock-reset" disabled={busy} style={{ alignSelf: 'flex-start' }}
-                        onPress={() => tripAct(async () => { await regenOtp(result.id); })}>{t('otp_new')}</Chip>
-                    </>
-                  )}
-                </View>
-              )}
-              {noShowDue(result) && (
-                <BigButton icon="account-alert-outline" mode="outlined" color={colors.rejected} loading={busy}
-                  onPress={() => tripAct(() => reportNoShow(result.id), 'no_show_done')}>{t('no_show')}</BigButton>
-              )}
-              {info && <HelperText type="info">{t(info)}</HelperText>}
-              {result.status === 'assigned' && <Text style={{ color: colors.muted }}>{t('wait_accept')}</Text>}
-              <IconLine icon="calendar-month-outline">{`${result.work_date}  ${String(result.start_time).slice(0, 5)}-${String(result.end_time).slice(0, 5)}`}</IconLine>
-              {!!result.address && <IconLine icon="map-marker-outline">{result.address}</IconLine>}
-              {result.est_amount != null && <IconLine icon="cash">{`Rs ${result.est_amount}  ${t('pay_cash')}`}</IconLine>}
-              <View style={styles.links}>
-                {ACTIVE.includes(result.status) && (
-                  <Chip mode="outlined" icon="refresh" onPress={() => refresh(result.id).catch(() => {})}>{t('refresh_status')}</Chip>
-                )}
-                <Chip mode="outlined" icon="clipboard-list-outline" onPress={() => router.push('/user/bookings')}>{t('my_bookings')}</Chip>
-                {CANCELLABLE.includes(result.status) && (
-                  <Chip mode="outlined" icon="cancel" textStyle={{ color: colors.rejected }} onPress={() => setCancelOpen(true)}>{t('cancel')}</Chip>
-                )}
-                {!!result.labour_id && (
-                  <Chip mode="outlined" icon="flag-outline" onPress={() => setReportOpen(true)}>{t('report')}</Chip>
-                )}
-                <SupportLinks />
-              </View>
-            </>
-          )}
-
-          {err && <HelperText type="error">{t(err)}</HelperText>}
-        </BottomSheetScrollView>
-      </BottomSheet>
-
-      <CancelSheet
-        visible={cancelOpen}
-        onDismiss={() => setCancelOpen(false)}
-        onSubmit={async (reason) => {
-          if (!result) return;
-          setResult(await cancelBooking(result.id, reason));
-          setCancelOpen(false);
-          refresh(result.id).catch(() => {});
-        }}
-      />
-      <ReportSheet
-        visible={reportOpen}
-        onDismiss={() => setReportOpen(false)}
-        onSubmit={async (reason) => {
-          if (!result) return;
-          await reportIssue(result.id, reason);
-          setReportOpen(false);
-          setInfo('report_sent');
-        }}
-      />
+  const topBar = (
+    <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: space.s }}>
+      <IconButton icon="clipboard-list-outline" accessibilityLabel={t('my_bookings')} onPress={() => router.push('/user/bookings')} />
+      {headerRight()}
     </View>
   );
-}
+  const errorNote = err ? <Notice tone="error" text={t(err)} /> : null;
+  const shiftText = win && workDate ? `${workDate}  ${t(win.key)} (${win.start}-${win.end})` : '';
 
-const styles = StyleSheet.create({
-  topBar: { position: 'absolute', right: 12 },
-  pill: { flexDirection: 'row', backgroundColor: colors.surface, borderRadius: R + 8, borderWidth: 1, borderColor: colors.border },
-  sheetBg: { backgroundColor: colors.surface, borderRadius: R + 8, borderWidth: 1, borderColor: colors.border },
-  head: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 8, paddingBottom: 4 },
-  back: { margin: 0, marginRight: 4 },
-  body: { paddingHorizontal: 16, paddingTop: 4, gap: 10 },
-  footer: { paddingHorizontal: 16, paddingTop: 8, backgroundColor: colors.surface, borderTopWidth: 1, borderColor: colors.border },
-  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
-  chip: { paddingVertical: 6, paddingHorizontal: 4 },
-  chipText: { fontSize: 18 },
-  row: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  badge: { width: 64, height: 64, borderRadius: 32, alignItems: 'center', justifyContent: 'center' },
-  avatar: { width: 56, height: 56, borderRadius: 28, backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center' },
-  box: { backgroundColor: colors.card, borderRadius: R, padding: 16, gap: 4 },
-  otp: { fontSize: 52, fontWeight: '800', letterSpacing: 14, color: colors.text },
-  links: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 4 },
-});
+  // ---------------------------------------------------------------- trip (booking details)
+  if (mode === 'trip' && result) {
+    const title = result.status === 'no_match' ? t('no_match')
+      : ['done', 'cancelled'].includes(result.status) ? t(result.status === 'done' ? 'bDone' : 'bCancelled')
+      : t('trip_' + result.status);
+    const footer = wider
+      ? <BigButton icon="map-marker-radius" loading={retrying} onPress={retryWider}>{`${t('search_farther')} (${wider} km)`}</BigButton>
+      : !ACTIVE.includes(result.status) ? <BigButton icon="plus" onPress={reset}>{t('new_booking')}</BigButton> : undefined;
+    return (
+      <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: colors.background }}>
+        {topBar}
+        <Screen title={title} edges={[]} footer={footer}>
+          <StatusChip status={result.status} />
+          {result.status === 'no_match' && <Text variant="bodyLarge" style={{ color: colors.muted }}>{t('no_match_sub')}</Text>}
+          {result.status === 'assigned' && <Text variant="bodyLarge" style={{ color: colors.muted }}>{t('wait_accept')}</Text>}
+          <KeyFact label={t('which_time')} icon="clock-outline"
+            value={`${String(result.start_time).slice(0, 5)}-${String(result.end_time).slice(0, 5)}`} />
+          {!!result.start_otp && ['assigned', 'accepted'].includes(result.status) && (
+            <Panel style={{ paddingVertical: space.m, gap: space.xs }}>
+              <Text variant="bodyLarge" style={{ color: colors.muted }}>{t('otp_tell')}</Text>
+              <Text style={{ fontSize: 40, fontWeight: '700', letterSpacing: 12, color: colors.text }} accessibilityLabel={result.start_otp.split('').join(' ')}>
+                {result.start_otp}
+              </Text>
+              {Number(result.otp_attempts ?? 0) >= 5 && (
+                <>
+                  <Text variant="bodyLarge" style={{ color: colors.error }}>{t('otp_locked')}</Text>
+                  <BigButton mode="outlined" icon="lock-reset" disabled={busy}
+                    onPress={() => tripAct(async () => { await regenOtp(result.id); })}>{t('otp_new')}</BigButton>
+                </>
+              )}
+            </Panel>
+          )}
+          {!!result.labour_name && (
+            <Panel>
+              <ListRow icon="account-hard-hat" title={result.labour_name}
+                detail={result.distance_km != null ? `${Number(result.distance_km).toFixed(1)} km` : null}
+                value={<Stars value={result.labour_rating} />} />
+              {['accepted', 'started'].includes(result.status) && !!result.labour_phone && (
+                <>
+                  <RowDivider />
+                  <ListRow icon="phone" title={t('call')} onPress={() => Linking.openURL(`tel:${result.labour_phone}`)} />
+                </>
+              )}
+            </Panel>
+          )}
+          <Panel>
+            <ListRow icon="calendar-month-outline" title={result.work_date} />
+            {!!result.address && <><RowDivider /><ListRow icon="map-marker-outline" title={result.address} /></>}
+            {result.est_amount != null && <><RowDivider /><ListRow icon="cash" title={`Rs ${result.est_amount}`} detail={t('pay_cash')} /></>}
+          </Panel>
+          <PlaceMap lat={result.lat} lng={result.lng} />
+          {noShowDue(result) && (
+            <BigButton icon="account-alert-outline" mode="outlined" color={colors.error} loading={busy}
+              onPress={() => tripAct(() => reportNoShow(result.id), 'no_show_done')}>{t('no_show')}</BigButton>
+          )}
+          {info ? <Notice tone="success" text={t(info)} /> : null}
+          {errorNote}
+          <Panel>
+            {ACTIVE.includes(result.status) && (
+              <><ListRow icon="refresh" title={t('refresh_status')} onPress={() => refresh(result.id).catch(() => {})} /><RowDivider /></>
+            )}
+            <ListRow icon="clipboard-list-outline" title={t('my_bookings')} onPress={() => router.push('/user/bookings')} />
+            {!!result.labour_id && (
+              <><RowDivider /><ListRow icon="flag-outline" title={t('report')} onPress={() => setReportOpen(true)} /></>
+            )}
+            {CANCELLABLE.includes(result.status) && (
+              <><RowDivider /><ListRow icon="cancel" title={t('cancel')} danger onPress={() => setCancelOpen(true)} /></>
+            )}
+          </Panel>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.s }}><SupportLinks /></View>
+        </Screen>
+        <CancelSheet
+          visible={cancelOpen}
+          onDismiss={() => setCancelOpen(false)}
+          onSubmit={async (reason) => {
+            setResult(await cancelBooking(result.id, reason));
+            setCancelOpen(false);
+            refresh(result.id).catch(() => {});
+          }}
+        />
+        <ReportSheet
+          visible={reportOpen}
+          onDismiss={() => setReportOpen(false)}
+          onSubmit={async (reason) => {
+            await reportIssue(result.id, reason);
+            setReportOpen(false);
+            setInfo('report_sent');
+          }}
+        />
+      </SafeAreaView>
+    );
+  }
+
+  // ---------------------------------------------------------------- review
+  if (mode === 'review' && ready && addr && win) {
+    return (
+      <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: colors.background }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', paddingHorizontal: space.s }}>
+          <IconButton icon="arrow-left" accessibilityLabel={t('back')} onPress={() => { setErr(null); setMode('form'); }} />
+        </View>
+        <Screen title={t('review_title')} edges={[]}
+          footer={<BigButton icon="check" loading={saving} disabled={saving} onPress={confirm}>{t('book_now')}</BigButton>}>
+          <Panel>
+            <ListRow icon="account-hard-hat" title={t(skill!)} />
+            <RowDivider />
+            <ListRow icon={(KIND_ICON[addr.kind] ?? 'map-marker-outline') as any} title={addr.label} detail={addr.address_line} />
+            <RowDivider />
+            <ListRow icon={win.icon as any} title={shiftText} />
+            <RowDivider />
+            <ListRow icon="map-marker-radius" title={`${radius} km ${t('tak')}`} />
+            {!!preferred && (
+              <><RowDivider /><ListRow icon="account-heart-outline" title={preferred.name ?? ''} detail={t('rebook_note')} /></>
+            )}
+          </Panel>
+          <KeyFact label={t('estimate')} value={est != null ? `Rs ${est}` : '-'} />
+          {rate != null && <Text variant="bodyLarge" style={{ color: colors.muted }}>{`Rs ${rate} x ${hours} ${t('hours')}  Â·  ${t('pay_cash')}`}</Text>}
+          <PlaceMap lat={addr.lat} lng={addr.lng} radiusKm={radius} />
+          <TextInput mode="outlined" label={t('note')} value={note} onChangeText={setNote} maxLength={200} />
+          {errorNote}
+        </Screen>
+      </SafeAreaView>
+    );
+  }
+
+  // ---------------------------------------------------------------- form (address first)
+  return (
+    <SafeAreaView edges={['top']} style={{ flex: 1, backgroundColor: colors.background }}>
+      {topBar}
+      <Screen edges={[]}
+        footer={<BigButton icon="arrow-right" disabled={!ready} onPress={() => { setErr(null); setMode('review'); }}>{t('review_booking')}</BigButton>}>
+        <Section title={t('where_need')}>
+          {addresses === null ? null : addresses.length === 0 && !addr ? (
+            <Notice text={t('addr_empty')} action={<BigButton icon="plus" onPress={() => router.push('/user/address')}>{t('new_address')}</BigButton>} />
+          ) : (
+            <Panel>
+              {addr && !pickAddr ? (
+                <ListRow icon={(KIND_ICON[addr.kind] ?? 'map-marker-outline') as any} title={addr.label}
+                  detail={[addr.landmark, addr.address_line].filter(Boolean).join(', ')}
+                  value={t('change')} chevron onPress={() => setPickAddr(true)} />
+              ) : (
+                <>
+                  {addresses.map((a) => (
+                    <View key={a.id}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+                        <View style={{ flex: 1 }}>
+                          <ListRow icon={(addr?.id === a.id ? 'check-circle' : KIND_ICON[a.kind] ?? 'map-marker-outline') as any}
+                            title={a.label} detail={[a.landmark, a.address_line].filter(Boolean).join(', ')}
+                            value={a.is_default ? t('addr_default_tag') : undefined} chevron={false}
+                            onPress={() => { setAddr(a); setPickAddr(false); }} />
+                        </View>
+                        <IconButton icon="delete-outline" accessibilityLabel={`${t('addr_delete')} ${a.label}`} onPress={() => removeAddress(a)} />
+                      </View>
+                      <RowDivider />
+                    </View>
+                  ))}
+                  <ListRow icon="plus" title={t('new_address')} onPress={() => router.push('/user/address')} />
+                </>
+              )}
+            </Panel>
+          )}
+        </Section>
+
+        <Section title={t('which_worker')}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.s }}>
+            {DEPARTMENTS.map((d) => (
+              <Chip key={d.code} {...chip(dept === d.code)} icon={d.icon}
+                onPress={() => { setDept(d.code); if (SKILLS.find((s) => s.code === skill)?.dept !== d.code) setSkill(null); }}>
+                {t('dept_' + d.code)}
+              </Chip>
+            ))}
+          </View>
+          {dept ? (
+            <Panel>
+              {SKILLS.filter((s) => s.dept === dept).map((s, i) => (
+                <View key={s.code}>
+                  {i > 0 && <RowDivider />}
+                  <ListRow icon={(skill === s.code ? 'check-circle' : s.icon) as any} title={t(s.code)}
+                    value={rates[s.code] != null ? `Rs ${rates[s.code]}/${t('hr')}` : undefined} chevron={false}
+                    onPress={() => setSkill(s.code)} />
+                </View>
+              ))}
+            </Panel>
+          ) : null}
+        </Section>
+
+        <Section title={t('which_time')}>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.s }}>
+            <Chip {...chip(now)} icon="lightning-bolt" onPress={() => { setNow(true); setDate(null); setShift(null); }}>{t('instant')}</Chip>
+            {days.map((d, i) => (
+              <Chip key={i} {...chip(!now && date === ymd(d))}
+                onPress={() => { setNow(false); setInstant(null); setDate(ymd(d)); }}>{dayLabel(d, i)}</Chip>
+            ))}
+          </View>
+          {now ? (
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.s }}>
+              {INSTANT_HOURS.map((h) => (
+                <Chip key={h} {...chip(instant === h)} icon="clock-fast" onPress={() => { setShift(null); setInstant(h); }}>{`${h} ${t('hours')}`}</Chip>
+              ))}
+            </View>
+          ) : date ? (
+            <Panel>
+              {SHIFTS.map((s, i) => (
+                <View key={s.key}>
+                  {i > 0 && <RowDivider />}
+                  <ListRow icon={(shift === i ? 'check-circle' : s.icon) as any} title={t(s.key)} value={`${s.start}-${s.end}`}
+                    chevron={false} onPress={() => setShift(i)} />
+                </View>
+              ))}
+            </Panel>
+          ) : null}
+        </Section>
+
+        <Section title={t('how_far')}>
+          {editRadius ? <RadiusPicker value={radius} onChange={setRadius} /> : (
+            <Panel><ListRow icon="map-marker-radius" title={`${radius} km ${t('tak')}`} value={t('change')} chevron onPress={() => setEditRadius(true)} /></Panel>
+          )}
+        </Section>
+        {!!preferred && <Notice icon="account-heart-outline" text={`${preferred.name ?? ''}  ${t('rebook_note')}`.trim()} />}
+        {errorNote}
+      </Screen>
+    </SafeAreaView>
+  );
+}

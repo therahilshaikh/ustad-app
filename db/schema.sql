@@ -1,5 +1,8 @@
--- Ustad App schema v2 for Neon Postgres (Neon Auth + Data API).
+-- Ustad App schema v3 for Neon Postgres (Neon Auth + Data API).
 -- Fresh create only: run reset.sql first if objects already exist.
+-- v3: no scalar profiles.role. Workspaces derive from server state (see docs/workspace-contract.md):
+--   customer = any signed-in profile; worker = own labour_profiles row (assignment needs 'approved');
+--   admin = row in admin_grants, inserted only by the database owner. The app keeps the active choice.
 
 create extension if not exists pgcrypto;
 create extension if not exists pg_session_jwt;  -- provides auth.user_id()
@@ -11,12 +14,19 @@ create table profiles (
   name              text,
   phone             text,
   photo_url         text,
-  role              text check (role in ('user','labour','admin')),  -- null until onboarding
   lang              text not null default 'hi' check (lang in ('hi','en')),
   default_radius_km int  not null default 5 check (default_radius_km between 1 and 50),
   owner_rating_avg  numeric(3,2) not null default 0,   -- labour -> customer ratings
   owner_rating_count int not null default 0,
   created_at        timestamptz not null default now()
+);
+
+-- Admin capability. No RPC or client grant writes here: the database owner inserts rows by hand.
+create table admin_grants (
+  user_id    text primary key references profiles(id) on delete cascade,
+  granted_by text not null,                 -- free text: who granted it, outside the app
+  note       text,
+  granted_at timestamptz not null default now()
 );
 
 create table skill_rates (
@@ -179,7 +189,7 @@ $$;
 
 create or replace function is_admin() returns boolean
 language sql stable security definer set search_path = public as $$
-  select exists (select 1 from profiles where id = current_uid() and role = 'admin');
+  select exists (select 1 from admin_grants where user_id = current_uid());
 $$;
 
 create or replace function haversine_km(lat1 float8, lng1 float8, lat2 float8, lng2 float8)
@@ -296,18 +306,34 @@ begin
 end;
 $$;
 
-create or replace function set_my_role(p_role text) returns void
-language plpgsql security definer set search_path = public as $$
+-- Workspaces the caller may open. Read-only; the active choice lives in the app.
+-- {"user_id": "...", "workspaces": [
+--   {"key":"customer","status":"available"},
+--   {"key":"worker","status":"not_registered|pending|approved|rejected","flagged":bool,"can_receive_jobs":bool},
+--   {"key":"admin","status":"granted"}  -- only when an admin_grants row exists
+-- ]}
+create or replace function my_workspaces() returns json
+language plpgsql stable security definer set search_path = public as $$
 declare
   uid text := current_uid();
-  cur text;
+  lp  labour_profiles;
+  ws  jsonb;
 begin
   if uid is null then raise exception 'not signed in'; end if;
-  if p_role not in ('user','labour') then raise exception 'bad role'; end if;
-  select role into cur from profiles where id = uid;
-  if not found then raise exception 'no profile; call ensure_profile first'; end if;
-  if cur is not null and cur <> 'user' then raise exception 'role already set'; end if;
-  update profiles set role = p_role where id = uid;
+  if not exists (select 1 from profiles where id = uid) then
+    raise exception 'no profile; call ensure_profile first';
+  end if;
+  select * into lp from labour_profiles where user_id = uid;
+  ws := jsonb_build_array(jsonb_build_object('key', 'customer', 'status', 'available'));
+  ws := ws || jsonb_build_array(jsonb_build_object(
+          'key', 'worker',
+          'status', coalesce(lp.status, 'not_registered'),
+          'flagged', coalesce(lp.flagged, false),
+          'can_receive_jobs', coalesce(lp.status = 'approved' and not lp.flagged, false)));
+  if is_admin() then
+    ws := ws || jsonb_build_array(jsonb_build_object('key', 'admin', 'status', 'granted'));
+  end if;
+  return json_build_object('user_id', uid, 'workspaces', ws);
 end;
 $$;
 
@@ -344,11 +370,10 @@ begin
     raise exception 'aadhaar already registered';
   end if;
 
-  insert into profiles (id, name, phone, role) values (uid, p_name, p_phone, 'labour')
+  insert into profiles (id, name, phone) values (uid, p_name, p_phone)
   on conflict (id) do update
      set name  = excluded.name,
-         phone = excluded.phone,
-         role  = case when profiles.role = 'admin' then 'admin' else 'labour' end;
+         phone = excluded.phone;
 
   insert into labour_profiles (user_id, aadhaar_last4, aadhaar_hash, aadhaar_consent_at, skills,
                                experience_years, lat, lng, address, max_travel_km)
@@ -842,6 +867,10 @@ alter table owner_ratings   enable row level security;
 alter table push_tokens     enable row level security;
 alter table reports         enable row level security;
 alter table app_settings    enable row level security;
+alter table admin_grants    enable row level security;
+
+create policy admin_grants_select on admin_grants for select to authenticated
+  using (user_id = current_uid() or is_admin());
 
 create policy owner_ratings_select on owner_ratings for select to authenticated
   using (user_id = current_uid() or labour_id = current_uid() or is_admin());
@@ -921,7 +950,7 @@ select b.id, b.user_id, b.skill, b.work_date, b.start_time, b.end_time, b.lat, b
 
 grant usage on schema public to authenticated;
 grant select on profiles, skill_rates, labour_profiles, labour_slots, ratings, saved_addresses,
-                owner_ratings, push_tokens, reports, app_settings to authenticated;
+                owner_ratings, push_tokens, reports, app_settings, admin_grants to authenticated;
 -- every bookings column except start_otp (read it from bookings_view)
 grant select (id, user_id, skill, work_date, start_time, end_time, lat, lng, address, address_id, note,
               radius_km, status, labour_id, distance_km, rejected_by, hourly_rate, est_amount,
@@ -938,7 +967,7 @@ grant execute on function is_admin()                                         to 
 grant execute on function booking_extras(bigint)                             to authenticated;
 -- RPCs
 grant execute on function ensure_profile(text, text)                         to authenticated;
-grant execute on function set_my_role(text)                                  to authenticated;
+grant execute on function my_workspaces()                                    to authenticated;
 grant execute on function set_my_radius(int)                                 to authenticated;
 grant execute on function register_labour(text, text, text, boolean, text[], int, float8, float8, text, int) to authenticated;
 grant execute on function set_my_slots(jsonb)                                to authenticated;

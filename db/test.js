@@ -1,8 +1,10 @@
 // Usage: DATABASE_URL=... node test.js   (everything runs in one transaction and is rolled back)
+//        node test.js --local             (isolated in-memory PGlite, see local-pg.js)
 const { Client } = require('pg');
 
 (async () => {
-  const c = new Client({ connectionString: process.env.DATABASE_URL });
+  const local = process.argv.includes('--local');
+  const c = local ? await require('./local-pg')() : new Client({ connectionString: process.env.DATABASE_URL });
   await c.connect();
   const q = async (sql, args) => (await c.query(sql, args)).rows;
   let ok = true;
@@ -40,13 +42,13 @@ const { Client } = require('pg');
              language sql stable security definer set search_path = public as $$
                select nullif(current_setting('request.jwt.claims', true), '')::json->>'sub' $$`);
     // Customer at (26.85, 80.95). 0.009 deg lat ~ 1 km.
-    await q(`insert into profiles (id, name, phone, role) values
-               ('t_a', 'Cust A', '9000000001', 'user'),
-               ('t_b', 'Cust B', '9000000002', 'user'),
-               ('t_l3', 'Lab 3km', '9111111103', 'labour'),
-               ('t_l8', 'Lab 8km', '9111111108', 'labour'),
-               ('t_off', 'Lab offline', '9111111100', 'labour'),
-               ('t_short', 'Lab short', '9111111101', 'labour')`);
+    await q(`insert into profiles (id, name, phone) values
+               ('t_a', 'Cust A', '9000000001'),
+               ('t_b', 'Cust B', '9000000002'),
+               ('t_l3', 'Lab 3km', '9111111103'),
+               ('t_l8', 'Lab 8km', '9111111108'),
+               ('t_off', 'Lab offline', '9111111100'),
+               ('t_short', 'Lab short', '9111111101')`);
     await q(`insert into labour_profiles (user_id, aadhaar_last4, aadhaar_hash, aadhaar_consent_at, skills,
                                           lat, lng, max_travel_km, is_online, status) values
                ('t_l3',    '0003', 't_h3', now(), '{bhatti}', 26.877, 80.95, 10, true,  'approved'),
@@ -192,7 +194,7 @@ const { Client } = require('pg');
 
     // --- v2.1 address book. Viman Nagar and Kharadi (Pune); a labour 2 km south of Kharadi.
     await owner();
-    await q(`insert into profiles (id, name, phone, role) values ('t_pune', 'Lab Pune', '9111111199', 'labour')`);
+    await q(`insert into profiles (id, name, phone) values ('t_pune', 'Lab Pune', '9111111199')`);
     await q(`insert into labour_profiles (user_id, aadhaar_last4, aadhaar_hash, aadhaar_consent_at, skills,
                                           lat, lng, max_travel_km, is_online, status)
              values ('t_pune', '0099', 't_h99', now(), '{bhatti}', 18.5335, 73.9348, 10, true, 'approved')`);
@@ -253,7 +255,8 @@ const { Client } = require('pg');
 
     // --- v2.2. Admin user; Mon 14-16 near Lucknow. t_l3 (3 km) and t_l8 (8 km) online.
     await owner();
-    await q(`insert into profiles (id, name, role) values ('t_adm', 'Admin', 'admin')`);
+    await q(`insert into profiles (id, name) values ('t_adm', 'Admin')`);
+    await q(`insert into admin_grants (user_id, granted_by) values ('t_adm', 'test')`);
     // t_l8 works every day so backdated bookings can be reassigned to it
     await q(`insert into labour_slots (user_id, weekday, start_time, end_time)
              select 't_l8', d, '00:00', '23:59' from generate_series(0, 6) d where d <> 1`);
@@ -390,6 +393,47 @@ const { Client } = require('pg');
     await as('t_b');
     check('setting updated by admin visible to users',
       (await q(`select value from app_settings where key = 'support_phone'`))[0].value === '9999900000');
+
+    // --- v3 workspaces: capabilities come from server state, never from a client setter
+    const wsOf = async (u) => { await as(u); return (await rpc1('select my_workspaces() w')).w; };
+    const keyed = (w) => Object.fromEntries(w.workspaces.map((x) => [x.key, x]));
+    let w = keyed(await wsOf('t_a'));
+    check('customer: customer + worker(not_registered), no admin',
+      w.customer?.status === 'available' && w.worker?.status === 'not_registered'
+      && w.worker.can_receive_jobs === false && !w.admin, w);
+    w = keyed(await wsOf('t_pune'));
+    check('approved worker can receive jobs and still has customer', w.worker.status === 'approved'
+      && w.worker.can_receive_jobs === true && w.customer && !w.admin, w);
+    w = keyed(await wsOf('t_adm'));
+    check('granted admin sees admin workspace', w.admin?.status === 'granted' && w.customer, w);
+    await as('t_a');
+    await fails('set_my_role removed', `select set_my_role('admin')`, [], /does not exist/);
+    await fails('client cannot self-grant admin',
+      `insert into admin_grants (user_id, granted_by) values ('t_a', 'me')`, [], /permission denied/);
+    await fails('client cannot update admin_grants', `update admin_grants set user_id = 't_a'`, [], /permission denied/);
+    check('customer sees no admin_grants rows', (await q('select * from admin_grants')).length === 0);
+    await fails('profiles has no role column to write', `update profiles set role = 'admin'`, [], /column "role"/);
+    check('non-admin is_admin() false', (await rpc1('select is_admin() a')).a === false);
+    await as('t_adm');
+    check('admin reads admin_grants', (await q('select user_id from admin_grants')).length === 1);
+
+    // worker registration stays pending until approved; pending worker is never assigned
+    await as('t_b');
+    await q(`select register_labour('Cust B', '9000000002', '123412341234', true, '{bhatti}', 1, 26.85, 80.95, 'x', 10)`);
+    w = keyed(await wsOf('t_b'));
+    check('registration -> worker pending, cannot receive jobs, customer kept',
+      w.worker.status === 'pending' && w.worker.can_receive_jobs === false && w.customer, w);
+    await fails('pending worker cannot self-approve', `select admin_set_labour_status('t_b', 'approved')`, [], /admin only/);
+    await as('t_l3');
+    await fails('approved worker cannot approve others', `select admin_set_labour_status('t_b', 'approved')`, [], /admin only/);
+    await as('t_adm');
+    await q(`select admin_set_labour_status('t_b', 'rejected')`);
+    w = keyed(await wsOf('t_b'));
+    check('rejected worker status visible', w.worker.status === 'rejected' && w.worker.can_receive_jobs === false, w);
+    await as('t_adm');
+    await q(`select admin_set_flag('t_pune', true)`);
+    w = keyed(await wsOf('t_pune'));
+    check('flagged worker cannot receive jobs', w.worker.flagged === true && w.worker.can_receive_jobs === false, w);
   } catch (e) {
     ok = false;
     console.error('ERROR:', e.message);

@@ -1,7 +1,7 @@
 import React, { useCallback, useState } from 'react';
-import { FlatList, Linking, RefreshControl, StyleSheet, View } from 'react-native';
-import { ActivityIndicator, Avatar, Button, Card, HelperText, Switch, Text, TextInput } from 'react-native-paper';
-import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { FlatList, Linking, RefreshControl, View } from 'react-native';
+import { ActivityIndicator, Button, HelperText, Switch, Text, TextInput } from 'react-native-paper';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Redirect, router, useFocusEffect } from 'expo-router';
 import {
   getMe, getMyJobs, respondJob, completeJob, setOnline, startJob, getJobsSummary, setMaxTravel, JobsSummary,
@@ -9,9 +9,15 @@ import {
 } from '../../src/lib/api';
 import { t, useLang } from '../../src/lib/i18n';
 import { SKILLS } from '../../src/lib/skills';
-import { StatusChip, Empty, BigButton, Illustration, IconLine, Stars, RadiusPicker, CancelSheet, RatingSheet, ReportSheet, SupportLinks, LABOUR_CANCEL_REASONS } from '../../src/components';
+import {
+  StatusChip, Empty, BigButton, Illustration, Stars, RadiusPicker, CancelSheet, RatingSheet, ReportSheet, SupportLinks,
+  LABOUR_CANCEL_REASONS, BottomBar, Section, ListRow, Panel, RowDivider, Notice, KeyFact,
+} from '../../src/components';
 import { hm } from '../../src/screens/presets';
-import { colors } from '../../src/theme';
+import { colors, space, touch } from '../../src/theme';
+
+// Live work first: a started job, then one waiting for the OTP, then a new offer.
+const PRIORITY = ['started', 'accepted', 'assigned'];
 
 export default function LabourHome() {
   useLang();
@@ -83,134 +89,173 @@ export default function LabourHome() {
   const status = me?.labour?.status;
   if (status === 'pending' || status === 'rejected') {
     return (
-      <View style={styles.center}>
-        {status === 'pending'
-          ? <Illustration name="waiting" size={160} />
-          : <MaterialCommunityIcons name="close-circle" size={96} color={colors.rejected} />}
-        <Text variant="headlineSmall" style={styles.centerText}>
-          {t(status === 'pending' ? 'approval_pending' : 'approval_rejected')}
-        </Text>
-        <Text variant="bodyLarge" style={styles.centerText}>
-          {t(status === 'pending' ? 'approval_pending_sub' : 'approval_rejected_sub')}
-        </Text>
-        <Button mode="outlined" icon="refresh" onPress={load} style={{ marginTop: 24 }}>{t('refresh')}</Button>
+      <SafeAreaView edges={[]} style={{ flex: 1, backgroundColor: colors.background }}>
+        <View style={{ flex: 1, padding: space.screen, gap: space.m, justifyContent: 'center' }}>
+          {status === 'pending' ? <Illustration name="waiting" size={64} /> : null}
+          <Text variant="headlineMedium" accessibilityRole="header">
+            {t(status === 'pending' ? 'approval_pending' : 'approval_rejected')}
+          </Text>
+          <Text variant="bodyLarge" style={{ color: colors.muted }}>
+            {t(status === 'pending' ? 'approval_pending_sub' : 'approval_rejected_sub')}
+          </Text>
+          <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.s }}><SupportLinks /></View>
+        </View>
+        <BottomBar>
+          <BigButton mode="outlined" icon="refresh" loading={loading} onPress={load}>{t('refresh')}</BigButton>
+        </BottomBar>
+      </SafeAreaView>
+    );
+  }
+
+  const ranked = PRIORITY.map((s) => jobs.find((j) => j.status === s)).filter(Boolean);
+  const next: any = ranked[0] ?? null;
+  const rest = jobs.filter((j) => j !== next);
+
+  function details(j: any) {
+    const skill = SKILLS.find((s) => s.code === j.skill);
+    return (
+      <>
+        <ListRow icon={skill?.icon ?? 'tools'} title={skill ? t(skill.code) : j.skill}
+          detail={`${j.work_date}  ${hm(j.start_time)}-${hm(j.end_time)}`} value={<StatusChip status={j.status} />} chevron={false} />
+        {!!j.user_name && <><RowDivider /><ListRow icon="store-outline" title={j.user_name}
+          value={j.user_rating != null && Number(j.user_rating) > 0 ? <Stars value={j.user_rating} size={16} /> : undefined} /></>}
+        {!!j.address && <><RowDivider /><ListRow icon="map-marker-outline" title={j.address}
+          value={j.distance_km != null ? `${Number(j.distance_km).toFixed(1)} km` : undefined} /></>}
+        {j.est_amount != null && <><RowDivider /><ListRow icon="cash" title={`Rs ${j.est_amount}`} detail={t('pay_cash')} /></>}
+        {!!j.note && <><RowDivider /><ListRow icon="note-text-outline" title={j.note} /></>}
+      </>
+    );
+  }
+
+  // Secondary actions stay as text buttons; the one primary action is a BigButton (pinned for the next job).
+  function secondary(j: any) {
+    const busy = busyId === String(j.id);
+    return (
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.s }}>
+        {j.status === 'assigned' && (
+          <Button icon="close" textColor={colors.error} disabled={busy} contentStyle={{ minHeight: touch.min }}
+            onPress={() => act(j.id, () => respondJob(j.id, false))}>{t('reject')}</Button>
+        )}
+        {j.status === 'accepted' && (
+          <Button icon="cancel" textColor={colors.error} disabled={busy} contentStyle={{ minHeight: touch.min }}
+            onPress={() => setCancelId(j.id)}>{t('cancel')}</Button>
+        )}
+        {['accepted', 'started'].includes(j.status) && !!j.user_phone && (
+          <Button icon="phone" mode="outlined" contentStyle={{ minHeight: touch.min }}
+            onPress={() => Linking.openURL(`tel:${j.user_phone}`)}>{t('call')}</Button>
+        )}
+        {['accepted', 'started', 'done'].includes(j.status) && (
+          <Button icon="flag-outline" contentStyle={{ minHeight: touch.min }} onPress={() => setReportId(j.id)}>{t('report')}</Button>
+        )}
       </View>
     );
   }
 
-  return (
-    <View style={{ flex: 1 }}>
-      <View style={{ paddingHorizontal: 12, paddingTop: 12, gap: 8 }}>
-        <Card mode="outlined" style={{ backgroundColor: online ? colors.approved + '22' : colors.card }}>
-          <Card.Content style={styles.row}>
-            <IconLine icon={online ? 'account-check' : 'account-off-outline'} variant="titleLarge" color={online ? colors.approved : colors.muted}>
-              {t(online ? 'online' : 'offline')}
-            </IconLine>
-            <Switch value={online} onValueChange={toggleOnline} />
-          </Card.Content>
-        </Card>
-        {summary && (
-          <Card mode="outlined">
-            <Card.Content style={styles.row}>
-              <View style={styles.stat}>
-                <IconLine icon="briefcase-check" variant="titleLarge">{String(summary.jobs_done ?? 0)}</IconLine>
-                <Text>{t('jobs_done')}</Text>
-              </View>
-              <View style={styles.stat}>
-                <IconLine icon="cash" variant="titleLarge" color={colors.approved}>{`Rs ${summary.earnings_month ?? 0}`}</IconLine>
-                <Text>{t('this_month')}</Text>
-              </View>
-              <View style={styles.stat}>
-                <Stars value={summary.rating_avg} size={16} />
-              </View>
-            </Card.Content>
-          </Card>
-        )}
-        <Card mode="outlined" onPress={() => setEditKm(!editKm)}>
-          <Card.Content style={{ gap: 8 }}>
-            <IconLine icon="map-marker-radius" variant="titleMedium">{`${t('max_travel')}: ${km} km`}</IconLine>
-            {editKm && (
-              <>
-                <RadiusPicker value={km} onChange={setKm} />
-                {kmErr && <HelperText type="error">{t('error')}</HelperText>}
-                <Button mode="contained" icon="check" onPress={saveKm}>{t('save')}</Button>
-              </>
-            )}
-          </Card.Content>
-        </Card>
-        <Button mode="outlined" icon="calendar-clock" contentStyle={{ paddingVertical: 6 }} onPress={() => router.push('/labour/slots')}>{t('my_slots')}</Button>
+  function primary(j: any) {
+    const busy = busyId === String(j.id);
+    if (j.status === 'assigned') {
+      return <BigButton icon="check" loading={busy} disabled={busy} onPress={() => act(j.id, () => respondJob(j.id, true))}>{t('accept')}</BigButton>;
+    }
+    if (j.status === 'accepted') {
+      return <BigButton icon="play" loading={busy} disabled={busy || (otp[j.id] ?? '').length !== 4} onPress={() => start(j.id)}>{t('start_job')}</BigButton>;
+    }
+    if (j.status === 'started') {
+      return <BigButton icon="flag-checkered" loading={busy} disabled={busy} onPress={() => act(j.id, () => completeJob(j.id))}>{t('job_finish')}</BigButton>;
+    }
+    if (j.status === 'done' && !rated.includes(j.id)) {
+      return <BigButton mode="outlined" icon="star" onPress={() => setRateId(j.id)}>{t('rate_btn')}</BigButton>;
+    }
+    return null;
+  }
+
+  function otpField(j: any) {
+    if (j.status !== 'accepted') return null;
+    return (
+      <View style={{ gap: space.s }}>
+        <Text variant="bodyLarge" style={{ fontWeight: '500' }}>{t('otp_ask')}</Text>
+        <TextInput mode="outlined" keyboardType="number-pad" maxLength={4} value={otp[j.id] ?? ''}
+          accessibilityLabel={t('otp_ask')} left={<TextInput.Icon icon="lock-outline" />}
+          style={{ fontSize: 28, letterSpacing: 8 }}
+          onChangeText={(v) => setOtp({ ...otp, [j.id]: v.replace(/[^0-9]/g, '') })} />
+        {otpErr === String(j.id) && <HelperText type="error">{t('otp_wrong')}</HelperText>}
       </View>
+    );
+  }
+
+  const header = (
+    <View style={{ gap: space.l, paddingBottom: space.s }}>
+      <Panel>
+        <View style={{ flexDirection: 'row', alignItems: 'center', minHeight: touch.min + space.s, gap: space.m }}>
+          <View style={{ flex: 1 }}>
+            <Text variant="titleLarge">{t(online ? 'online' : 'offline')}</Text>
+          </View>
+          <Switch value={online} onValueChange={toggleOnline} accessibilityLabel={t('online')} />
+        </View>
+      </Panel>
+
+      {next ? (
+        <Section title={t('next_job')}>
+          <KeyFact label={t('shift_start')} value={`${hm(next.start_time)}  ${next.work_date}`} icon="clock-outline" />
+          <Panel>{details(next)}</Panel>
+          {otpField(next)}
+          {secondary(next)}
+          {msg && msg.id === next.id && <Notice tone="success" text={t(msg.key)} />}
+        </Section>
+      ) : null}
+
+      <Section title={t('your_stats')}>
+        <Panel>
+          {summary && (
+            <>
+              <ListRow icon="briefcase-check" title={t('jobs_done')} value={String(summary.jobs_done ?? 0)} />
+              <RowDivider />
+              <ListRow icon="cash" title={t('this_month')} value={`Rs ${summary.earnings_month ?? 0}`} />
+              <RowDivider />
+              <ListRow icon="star-outline" title={t('ratings')} value={<Stars value={summary.rating_avg} size={16} />} />
+              <RowDivider />
+            </>
+          )}
+          <ListRow icon="map-marker-radius" title={t('max_travel')} value={`${km} km`} onPress={() => setEditKm(!editKm)} />
+          {editKm && (
+            <View style={{ gap: space.s, paddingBottom: space.s }}>
+              <RadiusPicker value={km} onChange={setKm} />
+              {kmErr && <HelperText type="error">{t('error')}</HelperText>}
+              <BigButton icon="check" onPress={saveKm}>{t('save')}</BigButton>
+            </View>
+          )}
+          <RowDivider />
+          <ListRow icon="calendar-clock" title={t('my_slots')} onPress={() => router.push('/labour/slots')} />
+        </Panel>
+      </Section>
+
+      {rest.length > 0 ? <Text variant="titleLarge" accessibilityRole="header">{t('other_jobs')}</Text> : null}
+    </View>
+  );
+
+  const nextAction = next ? primary(next) : null;
+
+  return (
+    <SafeAreaView edges={[]} style={{ flex: 1, backgroundColor: colors.background }}>
       <FlatList
-        data={jobs}
+        data={rest}
         keyExtractor={(j) => String(j.id)}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} />}
-        ListEmptyComponent={loading ? undefined : <Empty illustration="empty" text={t('no_jobs')} />}
-        contentContainerStyle={{ padding: 12, gap: 12 }}
-        renderItem={({ item: j }) => {
-          const skill = SKILLS.find((s) => s.code === j.skill);
-          const tint = skill?.tint ?? colors.primary;
-          const busy = busyId === String(j.id);
-          return (
-            <Card mode="outlined">
-              <Card.Title
-                title={skill ? t(skill.code) : j.skill}
-                subtitle={`${j.work_date}   ${hm(j.start_time)}-${hm(j.end_time)}`}
-                left={(p) => <Avatar.Icon {...p} icon={skill?.icon ?? 'tools'} color={tint} style={{ backgroundColor: tint + '22' }} />}
-                right={() => <StatusChip status={j.status} />}
-              />
-              <Card.Content>
-                {!!j.address && <IconLine icon="map-marker-outline">{j.address}</IconLine>}
-                {j.distance_km != null && <IconLine icon="map-marker-distance">{`${Number(j.distance_km).toFixed(1)} km`}</IconLine>}
-                {!!j.note && <IconLine icon="note-text-outline">{j.note}</IconLine>}
-                {!!j.user_name && <IconLine icon="store-outline">{j.user_name}</IconLine>}
-                {j.user_rating != null && Number(j.user_rating) > 0 && (
-                  <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-                    <Text style={{ color: colors.muted }}>{t('owner_rating')}</Text>
-                    <Stars value={j.user_rating} size={16} />
-                  </View>
-                )}
-                {j.est_amount != null && <IconLine icon="cash" color={colors.approved}>{`Rs ${j.est_amount}  ${t('pay_cash')}`}</IconLine>}
-                {j.status === 'accepted' && (
-                  <View style={{ marginTop: 8, gap: 8 }}>
-                    <Text variant="titleMedium">{t('otp_ask')}</Text>
-                    <TextInput mode="outlined" keyboardType="number-pad" maxLength={4} value={otp[j.id] ?? ''}
-                      left={<TextInput.Icon icon="lock-outline" />}
-                      style={{ fontSize: 28, letterSpacing: 8 }}
-                      onChangeText={(v) => setOtp({ ...otp, [j.id]: v.replace(/[^0-9]/g, '') })} />
-                    {otpErr === String(j.id) && <HelperText type="error">{t('otp_wrong')}</HelperText>}
-                    <BigButton icon="play" loading={busy} disabled={(otp[j.id] ?? '').length !== 4} onPress={() => start(j.id)}>{t('start_job')}</BigButton>
-                  </View>
-                )}
-                {j.status === 'started' && (
-                  <BigButton icon="flag-checkered" color={colors.approved} loading={busy} onPress={() => act(j.id, () => completeJob(j.id))}>{t('job_finish')}</BigButton>
-                )}
-              </Card.Content>
-              <Card.Actions>
-                {j.status === 'assigned' && (
-                  <>
-                    <Button icon="close" textColor={colors.rejected} disabled={busy} onPress={() => act(j.id, () => respondJob(j.id, false))}>{t('reject')}</Button>
-                    <Button icon="check" mode="contained" loading={busy} disabled={busy} onPress={() => act(j.id, () => respondJob(j.id, true))}>{t('accept')}</Button>
-                  </>
-                )}
-                {j.status === 'accepted' && (
-                  <Button icon="cancel" textColor={colors.rejected} disabled={busy} onPress={() => setCancelId(j.id)}>{t('cancel')}</Button>
-                )}
-                {['accepted', 'started'].includes(j.status) && !!j.user_phone && (
-                  <Button icon="phone" mode="contained" buttonColor={colors.approved} onPress={() => Linking.openURL(`tel:${j.user_phone}`)}>{t('call')}</Button>
-                )}
-                {j.status === 'done' && !rated.includes(j.id) && (
-                  <Button icon="star" mode="contained" onPress={() => setRateId(j.id)}>{t('rate_btn')}</Button>
-                )}
-                {['accepted', 'started', 'done'].includes(j.status) && (
-                  <Button icon="flag-outline" onPress={() => setReportId(j.id)}>{t('report')}</Button>
-                )}
-              </Card.Actions>
-              {msg && msg.id === j.id && <HelperText type="info">{t(msg.key)}</HelperText>}
-            </Card>
-          );
-        }}
-        ListFooterComponent={<View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}><SupportLinks /></View>}
+        ListHeaderComponent={header}
+        ListEmptyComponent={loading || next ? undefined : <Empty illustration="empty" text={t('no_jobs')} />}
+        contentContainerStyle={{ paddingHorizontal: space.screen, paddingVertical: space.m, gap: space.m }}
+        keyboardShouldPersistTaps="handled"
+        renderItem={({ item: j }) => (
+          <View style={{ gap: space.s }}>
+            <Panel>{details(j)}</Panel>
+            {otpField(j)}
+            {primary(j)}
+            {secondary(j)}
+            {msg && msg.id === j.id && <Notice tone="success" text={t(msg.key)} />}
+          </View>
+        )}
+        ListFooterComponent={<View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: space.s, paddingTop: space.m }}><SupportLinks /></View>}
       />
+      {nextAction ? <BottomBar>{nextAction}</BottomBar> : null}
       <CancelSheet
         visible={cancelId != null}
         reasons={LABOUR_CANCEL_REASONS}
@@ -229,13 +274,6 @@ export default function LabourHome() {
         onDismiss={() => setReportId(null)}
         onSubmit={async (reason) => { const id = reportId!; await reportIssue(id, reason); setReportId(null); setMsg({ id, key: 'report_sent' }); }}
       />
-    </View>
+    </SafeAreaView>
   );
 }
-
-const styles = StyleSheet.create({
-  center: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  centerText: { textAlign: 'center', marginTop: 8 },
-  row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  stat: { alignItems: 'center', flex: 1 },
-});

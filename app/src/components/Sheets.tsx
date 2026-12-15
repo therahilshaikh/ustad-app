@@ -64,7 +64,7 @@ export function CancelSheet({ visible, onDismiss, onSubmit, reasons = CANCEL_REA
         <Dialog.Content>
           <View style={{ gap: 10 }}>
             {reasons.map((r) => (
-              <Chip key={r} selected={reason === r} showSelectedOverlay textStyle={{ fontSize: 18 }} style={{ paddingVertical: 6 }}
+              <Chip key={r} selected={reason === r} showSelectedOverlay textStyle={{ fontSize: 16 }} style={{ minHeight: 48, justifyContent: 'center' }}
                 onPress={() => setReason(r)}>{t(r)}</Chip>
             ))}
           </View>

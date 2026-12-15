@@ -30,6 +30,32 @@ const config: ExpoConfig = {
     'expo-web-browser',
     'expo-notifications',
     '@maplibre/maplibre-react-native',
+    // Noto Sans embedded at build time (no runtime loading). Hindi glyphs fall back to the system's
+    // Noto Sans Devanagari on Android. Expo Go / web lack these files and use the system sans.
+    [
+      'expo-font',
+      {
+        android: {
+          fonts: [
+            {
+              fontFamily: 'NotoSans',
+              fontDefinitions: [
+                { path: './node_modules/@expo-google-fonts/noto-sans/400Regular/NotoSans_400Regular.ttf', weight: 400 },
+                { path: './node_modules/@expo-google-fonts/noto-sans/500Medium/NotoSans_500Medium.ttf', weight: 500 },
+                { path: './node_modules/@expo-google-fonts/noto-sans/700Bold/NotoSans_700Bold.ttf', weight: 700 },
+              ],
+            },
+          ],
+        },
+        ios: {
+          fonts: [
+            './node_modules/@expo-google-fonts/noto-sans/400Regular/NotoSans_400Regular.ttf',
+            './node_modules/@expo-google-fonts/noto-sans/500Medium/NotoSans_500Medium.ttf',
+            './node_modules/@expo-google-fonts/noto-sans/700Bold/NotoSans_700Bold.ttf',
+          ],
+        },
+      },
+    ],
     [
       'expo-location',
       {

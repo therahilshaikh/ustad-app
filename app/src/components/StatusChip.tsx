@@ -24,8 +24,8 @@ export function StatusChip({ status }: { status: LabourStatus | BookingStatus })
   return (
     <Chip
       icon={({ size }) => <MaterialCommunityIcons name={m.icon} size={size} color={m.color} />}
-      style={{ backgroundColor: m.color + '22', borderColor: m.color, borderWidth: 1, alignSelf: 'flex-start' }}
-      textStyle={{ color: m.color, fontSize: 16, fontWeight: '700' }}
+      style={{ backgroundColor: colors.card, alignSelf: 'flex-start' }}
+      textStyle={{ color: m.color, fontSize: 14, fontWeight: '500' }}
     >
       {t(m.key)}
     </Chip>

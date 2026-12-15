@@ -26,20 +26,20 @@ export function SkillPicker({ selected: sel, value, onChange, multi = true }: Pr
       {DEPARTMENTS.map((d) => (
         <View key={d.code} style={{ marginBottom: 12 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginVertical: 8 }}>
-            <MaterialCommunityIcons name={d.icon} size={32} color={d.tint} />
-            <Text variant="headlineMedium" style={{ color: colors.secondary }}>{d[lang]}</Text>
+            <MaterialCommunityIcons name={d.icon} size={24} color={colors.text} />
+            <Text variant="titleLarge" accessibilityRole="header" style={{ color: colors.secondary }}>{d[lang]}</Text>
           </View>
           {SKILLS.filter((s) => s.dept === d.code).map((s) => (
             <IconCard
               key={s.code}
               icon={s.icon}
-              tint={s.tint}
+              tint={colors.text}
               title={s[lang]}
               size="small"
               selected={selected.includes(s.code)}
               onPress={() => toggle(s.code)}
               right={selected.includes(s.code)
-                ? <MaterialCommunityIcons name="check-circle" size={32} color={colors.approved} />
+                ? <MaterialCommunityIcons name="check-circle" size={24} color={colors.primary} />
                 : null}
             />
           ))}

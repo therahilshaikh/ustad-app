@@ -26,7 +26,8 @@ export function StarInput({ value, onChange }: { value: number; onChange: (n: nu
   return (
     <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 4 }}>
       {[1, 2, 3, 4, 5].map((i) => (
-        <Pressable key={i} onPress={() => onChange(i)} hitSlop={6}>
+        <Pressable key={i} onPress={() => onChange(i)} hitSlop={6} accessibilityRole="button"
+          accessibilityLabel={`${i}`} accessibilityState={{ selected: value === i }}>
           <MaterialCommunityIcons name={value >= i ? 'star' : 'star-outline'} size={48} color={GOLD} />
         </Pressable>
       ))}

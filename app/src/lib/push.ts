@@ -1,8 +1,10 @@
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
+import { AndroidImportance } from 'expo-notifications';
 import { router } from 'expo-router';
 import { savePushToken } from './api';
+import { canOpenNow } from './workspace';
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -19,7 +21,7 @@ export async function registerPush() {
     if (Platform.OS === 'android') {
       await Notifications.setNotificationChannelAsync('default', {
         name: 'Ustad',
-        importance: Notifications.AndroidImportance.HIGH,
+        importance: AndroidImportance.HIGH,
       });
     }
     let { status } = await Notifications.getPermissionsAsync();
@@ -33,14 +35,16 @@ export async function registerPush() {
   }
 }
 
-function open(resp: Notifications.NotificationResponse | null) {
+/** Push payloads are untrusted: open only in-app paths of a workspace this account has. */
+async function open(resp: Notifications.NotificationResponse | null) {
   const url = resp?.notification.request.content.data?.url;
-  if (typeof url === 'string' && url.startsWith('/')) router.push(url as any);
+  if (typeof url !== 'string') return;
+  router.push((await canOpenNow(url)) ? (url as any) : '/');
 }
 
 /** Route to the booking when a notification is tapped (also on cold start). Returns unsubscribe. */
 export function listenPushTaps() {
   Notifications.getLastNotificationResponseAsync().then(open).catch(() => {});
-  const sub = Notifications.addNotificationResponseReceivedListener(open);
+  const sub = Notifications.addNotificationResponseReceivedListener((r) => { open(r).catch(() => {}); });
   return () => sub.remove();
 }

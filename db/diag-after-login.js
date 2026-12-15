@@ -10,7 +10,7 @@ const API = 'https://ep-icy-feather-be44t4h4.apirest.c-9.us-east-2.aws.neon.tech
   };
   await q('auth users:', `select id, email, "createdAt" from neon_auth."user" order by "createdAt" desc limit 3`);
   await q('auth sessions:', `select "userId", "expiresAt", "createdAt" from neon_auth.session order by "createdAt" desc limit 3`);
-  await q('app profiles:', `select id, name, role, created_at from public.profiles`);
+  await q('app profiles:', `select id, name, created_at, exists (select 1 from public.admin_grants g where g.user_id = profiles.id) is_admin from public.profiles`);
   await q('grants on ensure_profile:', `select grantee, privilege_type from information_schema.routine_privileges where routine_schema='public' and routine_name='ensure_profile'`);
   await q('roles:', `select rolname from pg_roles where rolname in ('authenticated','anonymous','authenticator')`);
   await q('pg_session_jwt ver:', `select extversion from pg_extension where extname='pg_session_jwt'`);
