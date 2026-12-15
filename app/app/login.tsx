@@ -1,0 +1,47 @@
+import { useState } from 'react';
+import { View } from 'react-native';
+import { Button, Text } from 'react-native-paper';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { router } from 'expo-router';
+import { signInWithGoogle } from '../src/lib/auth';
+import { useI18n } from '../src/lib/i18n';
+import { BigButton, Illustration } from '../src/components';
+import { colors } from '../src/theme';
+
+export default function Login() {
+  const { t, lang, setLang } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  const go = async () => {
+    setBusy(true);
+    setErr('');
+    try {
+      if (await signInWithGoogle()) router.replace('/');
+    } catch (e) {
+      console.warn(e);
+      setErr(t('error'));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <SafeAreaView style={{ flex: 1, backgroundColor: colors.background, padding: 24 }}>
+      <View style={{ alignItems: 'flex-end' }}>
+        <Button mode="outlined" icon="translate" onPress={() => setLang(lang === 'hi' ? 'en' : 'hi')} labelStyle={{ fontSize: 18 }}>
+          {t('langToggle')}
+        </Button>
+      </View>
+      <View style={{ flex: 1, justifyContent: 'center', alignItems: 'center' }}>
+        <Illustration name="welcome" size={180} />
+        <Text variant="headlineMedium" style={{ color: colors.primary, marginTop: 8 }}>{t('appName')}</Text>
+        <Text variant="titleLarge" style={{ color: colors.muted, marginTop: 8, textAlign: 'center' }}>
+          {t('loginTagline')}
+        </Text>
+      </View>
+      {err ? <Text style={{ color: colors.rejected, fontSize: 18, textAlign: 'center' }}>{err}</Text> : null}
+      <BigButton label={t('loginGoogle')} icon="google" onPress={go} loading={busy} />
+    </SafeAreaView>
+  );
+}

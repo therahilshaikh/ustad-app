@@ -1,0 +1,124 @@
+# Builds the Ustad Android app on GitHub (no Expo account, no local Android SDK).
+# Run from Actions > Build APK > Run workflow, then download the "ustad-android" artifact.
+#
+# Config (Settings > Secrets and variables > Actions):
+#   Variables: NEON_AUTH_URL, NEON_DATA_API_URL, GOOGLE_WEB_CLIENT_ID, AUTH_CALLBACK (optional)
+#   Secrets (release signing, optional): ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD,
+#            ANDROID_KEY_ALIAS, ANDROID_KEY_PASSWORD
+# Without the signing secrets the APK is signed with the debug key: fine for sideloading,
+# not for the Play Store. Google Sign-In needs the SHA-1 of whichever key signs the build.
+
+name: Build APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      aab:
+        description: Also build a Play Store bundle (.aab)
+        type: boolean
+        default: false
+  push:
+    branches: [main]
+    paths: ['app/**', '.github/workflows/build-apk.yml']
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      EXPO_PUBLIC_NEON_AUTH_URL: ${{ vars.NEON_AUTH_URL }}
+      EXPO_PUBLIC_NEON_DATA_API_URL: ${{ vars.NEON_DATA_API_URL }}
+      EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID: ${{ vars.GOOGLE_WEB_CLIENT_ID }}
+      EXPO_PUBLIC_AUTH_CALLBACK: ${{ vars.AUTH_CALLBACK || 'https://ustad.dpdns.org/' }}
+      NODE_ENV: production
+      GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g -Dorg.gradle.workers.max=4
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check config
+        run: |
+          for v in EXPO_PUBLIC_NEON_AUTH_URL EXPO_PUBLIC_NEON_DATA_API_URL; do
+            [ -n "${!v}" ] || { echo "::error::Repository variable for $v is not set"; exit 1; }
+          done
+          [ -n "$EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID" ] || echo "::warning::GOOGLE_WEB_CLIENT_ID not set, app falls back to browser login"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+
+      - run: npm ci --legacy-peer-deps
+
+      - name: Type check
+        run: npx tsc --noEmit
+
+      # .env is gitignored, but drop it if present so only the values above are baked in
+      - run: rm -f .env
+
+      - name: Generate native Android project
+        run: npx expo prebuild --platform android --clean --no-install
+
+      - name: Build release
+        working-directory: app/android
+        run: |
+          tasks="assembleRelease"
+          [ "${{ inputs.aab }}" = "true" ] && tasks="$tasks bundleRelease"
+          ./gradlew $tasks --no-daemon --build-cache
+
+      - name: Sign with release key
+        if: env.HAS_KEY == 'true'
+        env:
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          out=android/app/build/outputs
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-pass env:KS_PASS \
+            --ks-key-alias "$KEY_ALIAS" --key-pass env:KEY_PASS "$out/apk/release/app-release.apk"
+          if [ -f "$out/bundle/release/app-release.aab" ]; then
+            jarsigner -keystore "$RUNNER_TEMP/release.jks" -storepass "$KS_PASS" -keypass "$KEY_PASS" \
+              "$out/bundle/release/app-release.aab" "$KEY_ALIAS"
+          fi
+          rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Collect outputs
+        id: out
+        run: |
+          short=${GITHUB_SHA::7}
+          mkdir -p dist
+          cp android/app/build/outputs/apk/release/app-release.apk "dist/ustad-$short.apk"
+          [ -f android/app/build/outputs/bundle/release/app-release.aab ] && \
+            cp android/app/build/outputs/bundle/release/app-release.aab "dist/ustad-$short.aab"
+          size=$(du -h "dist/ustad-$short.apk" | cut -f1)
+          echo "Built ustad-$short.apk ($size, arm64) against $EXPO_PUBLIC_NEON_DATA_API_URL" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ustad-android
+          path: app/dist/*
+          retention-days: 30

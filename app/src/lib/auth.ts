@@ -1,0 +1,173 @@
+/**
+ * ALL auth lives here.
+ *
+ * VERIFIED (npm, 2026-12-15): @neondatabase/neon-js 0.9.0-beta and @neondatabase/auth 0.7.0-beta exist.
+ *   Readmes show signIn.social({provider:'google'}) and getJWTToken() on top of Better Auth, but say
+ *   nothing about React Native / Expo (they rely on browser redirects + cookies). So we do NOT use them.
+ *
+ * ASSUMED (check against your Neon Auth project, fix here only):
+ *   1. POST {AUTH_URL}/sign-in/social {provider:'google', callbackURL} returns {url} (Better Auth style).
+ *   2. callbackURL https://ustad.dpdns.org/ (trusted domain) receives the session params, and
+ *      web-callback/index.html forwards them to ustad://auth.
+ *   3. The redirect to ustad://auth carries a session token or verifier in the query
+ *      (we accept `session_token`, `token`, or `neon_auth_session_verifier`).
+ *   4. GET {AUTH_URL}/token with that session (Bearer, or verifier param) returns {token: <JWT>}
+ *      (or a `set-auth-jwt` header) usable as Bearer for the Data API.
+ *   5. JWT expiry read from `exp`; when expired we call /token again, else sign out.
+ */
+import * as WebBrowser from 'expo-web-browser';
+import * as SecureStore from 'expo-secure-store';
+import { GoogleSignin, isSuccessResponse } from '@react-native-google-signin/google-signin';
+import { useEffect, useState } from 'react';
+
+WebBrowser.maybeCompleteAuthSession();
+
+const AUTH_URL = (process.env.EXPO_PUBLIC_NEON_AUTH_URL ?? '').replace(/\/$/, '');
+// Neon Auth only accepts http(s) trusted domains, so Google returns to a web page on our
+// domain (web-callback/) which bounces to APP_RETURN with the same query + hash.
+const CALLBACK = process.env.EXPO_PUBLIC_AUTH_CALLBACK ?? 'https://ustad.dpdns.org/';
+const APP_RETURN = 'ustad://auth';
+const ORIGIN = 'https://ustad.dpdns.org';
+const GOOGLE_WEB_CLIENT_ID = process.env.EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID ?? '';
+const K_SESSION = 'ustad_session';
+const K_JWT = 'ustad_jwt';
+
+type Listener = (signedIn: boolean) => void;
+const listeners = new Set<Listener>();
+const emit = (v: boolean) => listeners.forEach((l) => l(v));
+
+function parseQuery(url: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  const q = url.split(/[?#]/).slice(1).join('&');
+  q.split('&').forEach((p) => {
+    const [k, v] = p.split('=');
+    if (k) out[decodeURIComponent(k)] = decodeURIComponent(v ?? '');
+  });
+  return out;
+}
+
+function jwtClaims(jwt: string): { exp?: number; sub?: string } {
+  try {
+    const b = jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+    return JSON.parse(globalThis.atob(b));
+  } catch {
+    return {};
+  }
+}
+
+async function fetchJwt(session: string): Promise<string | null> {
+  const isVerifier = session.startsWith('v:');
+  const value = isVerifier ? session.slice(2) : session;
+  const url = isVerifier
+    ? `${AUTH_URL}/token?neon_auth_session_verifier=${encodeURIComponent(value)}`
+    : `${AUTH_URL}/token`;
+  const res = await fetch(url, {
+    headers: isVerifier ? {} : { Authorization: `Bearer ${value}` },
+    credentials: 'include',
+  });
+  if (!res.ok) return null;
+  const header = res.headers.get('set-auth-jwt');
+  const body = await res.json().catch(() => ({}));
+  const jwt: string | undefined = body?.token ?? header ?? undefined;
+  if (!jwt) return null;
+  await SecureStore.setItemAsync(K_JWT, jwt);
+  return jwt;
+}
+
+export async function signInWithGoogle(): Promise<boolean> {
+  if (!AUTH_URL) throw new Error('EXPO_PUBLIC_NEON_AUTH_URL missing');
+  if (GOOGLE_WEB_CLIENT_ID) return signInNative();
+  return signInBrowser();
+}
+
+/**
+ * Native Google account picker (same as other Android apps). The Google ID token is exchanged
+ * with Neon Auth (Better Auth `idToken` sign-in). ASSUMED: Neon Auth's Google provider uses
+ * the same Web client ID, so the token audience matches.
+ */
+async function signInNative(): Promise<boolean> {
+  GoogleSignin.configure({ webClientId: GOOGLE_WEB_CLIENT_ID });
+  await GoogleSignin.hasPlayServices({ showPlayServicesUpdateDialog: true });
+  const res = await GoogleSignin.signIn();
+  if (!isSuccessResponse(res)) return false;
+  const idToken = res.data.idToken;
+  if (!idToken) throw new Error('Google did not return an ID token');
+  const r = await fetch(`${AUTH_URL}/sign-in/social`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
+    body: JSON.stringify({ provider: 'google', idToken: { token: idToken } }),
+  });
+  if (!r.ok) throw new Error(`sign-in failed ${r.status}`);
+  const body = await r.json().catch(() => ({}));
+  const session = r.headers.get('set-auth-token') ?? body?.token;
+  if (!session) throw new Error('No session from Neon Auth');
+  await SecureStore.setItemAsync(K_SESSION, session);
+  if (!(await fetchJwt(session))) throw new Error('Could not get JWT');
+  emit(true);
+  return true;
+}
+
+async function signInBrowser(): Promise<boolean> {
+  const res = await fetch(`${AUTH_URL}/sign-in/social`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ provider: 'google', callbackURL: CALLBACK, disableRedirect: true }),
+  });
+  if (!res.ok) throw new Error(`sign-in failed ${res.status}`);
+  const { url } = await res.json();
+  const result = await WebBrowser.openAuthSessionAsync(url, APP_RETURN);
+  if (result.type !== 'success') return false;
+  const q = parseQuery(result.url);
+  const session =
+    q.session_token || q.token || (q.neon_auth_session_verifier ? `v:${q.neon_auth_session_verifier}` : '');
+  if (!session) throw new Error('No session in callback');
+  await SecureStore.setItemAsync(K_SESSION, session);
+  if (!(await fetchJwt(session))) throw new Error('Could not get JWT');
+  emit(true);
+  return true;
+}
+
+export async function getToken(): Promise<string | null> {
+  const jwt = await SecureStore.getItemAsync(K_JWT);
+  if (jwt && (jwtClaims(jwt).exp ?? 0) * 1000 > Date.now() + 30_000) return jwt;
+  const session = await SecureStore.getItemAsync(K_SESSION);
+  if (!session) return null;
+  const fresh = await fetchJwt(session).catch(() => null);
+  if (!fresh) {
+    await signOut();
+    return null;
+  }
+  return fresh;
+}
+
+export async function signOut(): Promise<void> {
+  const session = await SecureStore.getItemAsync(K_SESSION);
+  if (session && !session.startsWith('v:')) {
+    fetch(`${AUTH_URL}/sign-out`, { method: 'POST', headers: { Authorization: `Bearer ${session}` } }).catch(() => {});
+  }
+  await SecureStore.deleteItemAsync(K_SESSION);
+  await SecureStore.deleteItemAsync(K_JWT);
+  if (GOOGLE_WEB_CLIENT_ID) GoogleSignin.signOut().catch(() => {});
+  emit(false);
+}
+
+/** Current user id = JWT `sub` (same value as auth.user_id() in RLS). */
+export async function getUserId(): Promise<string | null> {
+  const jwt = await getToken();
+  return jwt ? jwtClaims(jwt).sub ?? null : null;
+}
+
+export function useSession(): { loading: boolean; signedIn: boolean } {
+  const [state, setState] = useState({ loading: true, signedIn: false });
+  useEffect(() => {
+    let alive = true;
+    getToken().then((t) => alive && setState({ loading: false, signedIn: !!t }));
+    const l: Listener = (v) => setState({ loading: false, signedIn: v });
+    listeners.add(l);
+    return () => {
+      alive = false;
+      listeners.delete(l);
+    };
+  }, []);
+  return state;
+}
