@@ -55,14 +55,17 @@ function jwtClaims(jwt: string): { exp?: number; sub?: string } {
   }
 }
 
+// Session kinds: plain bearer token, 'v:<verifier>' (browser flow), or 'c:' = cookie held by
+// the native cookie jar (Neon may only set the session as an HttpOnly cookie).
 async function fetchJwt(session: string): Promise<string | null> {
   const isVerifier = session.startsWith('v:');
+  const isCookie = session.startsWith('c:');
   const value = isVerifier ? session.slice(2) : session;
   const url = isVerifier
     ? `${AUTH_URL}/token?neon_auth_session_verifier=${encodeURIComponent(value)}`
     : `${AUTH_URL}/token`;
   const res = await fetch(url, {
-    headers: isVerifier ? {} : { Authorization: `Bearer ${value}` },
+    headers: isVerifier || isCookie ? { Origin: ORIGIN } : { Authorization: `Bearer ${value}`, Origin: ORIGIN },
     credentials: 'include',
   });
   if (!res.ok) return null;
@@ -72,6 +75,17 @@ async function fetchJwt(session: string): Promise<string | null> {
   if (!jwt) return null;
   await SecureStore.setItemAsync(K_JWT, jwt);
   return jwt;
+}
+
+/** Find the session token in a Neon Auth response: bearer header, JSON body, or Set-Cookie. */
+function extractSession(res: Response, body: any): string | null {
+  const fromHeader = res.headers.get('set-auth-token');
+  if (fromHeader) return fromHeader;
+  if (typeof body?.token === 'string' && body.token) return body.token;
+  if (typeof body?.session?.token === 'string') return body.session.token;
+  const cookie = res.headers.get('set-cookie') ?? '';
+  const m = cookie.match(/session_token=([^;,\s]+)/);
+  return m ? decodeURIComponent(m[1]) : null;
 }
 
 export async function signInWithGoogle(): Promise<boolean> {
@@ -96,13 +110,17 @@ async function signInNative(): Promise<boolean> {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Origin: ORIGIN },
     body: JSON.stringify({ provider: 'google', idToken: { token: idToken } }),
+    credentials: 'include',
   });
   if (!r.ok) throw new Error(`Neon sign-in ${r.status}: ${(await r.text().catch(() => '')).slice(0, 200)}`);
   const body = await r.json().catch(() => ({}));
-  const session = r.headers.get('set-auth-token') ?? body?.token;
-  if (!session) throw new Error('No session from Neon Auth');
+  // Fall back to the cookie the native cookie jar just stored
+  const session = extractSession(r, body) ?? 'c:';
   await SecureStore.setItemAsync(K_SESSION, session);
-  if (!(await fetchJwt(session))) throw new Error('Could not get JWT');
+  if (!(await fetchJwt(session))) {
+    const keys = Object.keys(body ?? {}).join(',');
+    throw new Error(`No JWT from Neon Auth (session ${session === 'c:' ? 'cookie' : 'token'}; reply keys: ${keys || 'none'})`);
+  }
   emit(true);
   return true;
 }
@@ -143,7 +161,9 @@ export async function getToken(): Promise<string | null> {
 export async function signOut(): Promise<void> {
   const session = await SecureStore.getItemAsync(K_SESSION);
   if (session && !session.startsWith('v:')) {
-    fetch(`${AUTH_URL}/sign-out`, { method: 'POST', headers: { Authorization: `Bearer ${session}` } }).catch(() => {});
+    const headers: Record<string, string> = { Origin: ORIGIN };
+    if (!session.startsWith('c:')) headers.Authorization = `Bearer ${session}`;
+    fetch(`${AUTH_URL}/sign-out`, { method: 'POST', headers, credentials: 'include' }).catch(() => {});
   }
   await SecureStore.deleteItemAsync(K_SESSION);
   await SecureStore.deleteItemAsync(K_JWT);
